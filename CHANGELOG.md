@@ -7,6 +7,24 @@ All notable changes to this project are documented here. Versions follow
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-10-08
+
+### Added
+
+- **infra-cli:** deploy infra-cli v0.1.0 (3c1e2d3)
+  - Added: **infra-cli:** build from lab-infrastructure@aee6bbd (since the first build) (193452a, v0.1.0)
+    - feat(infra-cli): merge infra-cli into lab-infrastructure
+  - Added: infra-cli skill plugin wrapping the lab infra-cli binary (fa9bd59, v0.1.0)
+  - Maintenance: sync release kit from marketplace (288c2b3, v0.1.0)
+- infra-cli skill plugin and auto-deploy from lab-infrastructure commits (4690a52)
+
+### Maintenance
+
+- sync release kit from marketplace (18d1415)
+- point the credentials step at lab-infrastructure/infra-cli (0a80714)
+- sync release kit from marketplace (5973e29)
+- drop infra-cli from the kit's repo list after its merge into lab-infrastructure (b165906)
+
 ## [0.2.4] - 2026-10-08
 
 ### Fixed
