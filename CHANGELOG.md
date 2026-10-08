@@ -7,6 +7,13 @@ All notable changes to this project are documented here. Versions follow
 
 ## [Unreleased]
 
+## [0.3.1] - 2026-10-08
+
+### Fixed
+
+- **infra-cli:** deploy infra-cli v0.1.1 (91f8dda)
+  - Fixed: **skill:** document running infra-cli on agents02 (3800300, v0.1.1)
+
 ## [0.3.0] - 2026-10-08
 
 ### Added
