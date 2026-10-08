@@ -7,6 +7,14 @@ All notable changes to this project are documented here. Versions follow
 
 ## [Unreleased]
 
+## [0.6.2] - 2026-10-08
+
+### Fixed
+
+- **firewalla:** deploy firewalla v0.2.1 (8caa2c8)
+  - Fixed: **firewalla:** build from lab-infrastructure@9bffd26 (since 46a76f0) (3830cb2, v0.2.1)
+    - fix(registry): keep single-instance device keys in the global environment
+
 ## [0.6.1] - 2026-10-08
 
 ### Fixed
