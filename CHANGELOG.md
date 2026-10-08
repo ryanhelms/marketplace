@@ -7,6 +7,16 @@ All notable changes to this project are documented here. Versions follow
 
 ## [Unreleased]
 
+## [0.2.4] - 2026-10-08
+
+### Fixed
+
+- **firewalla:** deploy firewalla v0.1.2 (a730000)
+  - Fixed: make build.sh executable (62864d4, v0.1.2)
+  - Maintenance: record lab-infrastructure@266557b as the build source (5466edf, v0.1.2)
+  - Maintenance: sync release kit from marketplace (4827ce2, v0.1.2)
+  - Maintenance: list every commit in the changelog and build from ../lab-infrastructure (21be123, v0.1.2)
+
 ## [0.2.3] - 2026-10-08
 
 ### Fixed
