@@ -7,6 +7,14 @@ All notable changes to this project are documented here. Versions follow
 
 ## [Unreleased]
 
+## [0.7.0] - 2026-10-08
+
+### Added
+
+- **infra-cli:** deploy infra-cli v0.3.0 (54622aa)
+  - Added: **infra-cli:** build from lab-infrastructure@99b8696 (since 9bffd26) (6cd04cf, v0.3.0)
+    - feat(registry): gate registry changes on Infisical sync and surface UI drift
+
 ## [0.6.3] - 2026-10-08
 
 ### Fixed
