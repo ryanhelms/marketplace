@@ -7,6 +7,14 @@ All notable changes to this project are documented here. Versions follow
 
 ## [Unreleased]
 
+## [0.3.5] - 2026-10-08
+
+### Fixed
+
+- **unifi:** deploy unifi v0.1.4 (cb8b02d)
+  - Fixed: **unifi:** build from lab-infrastructure@49436fe (since e7d43b4) (e0cc129, v0.1.4)
+    - fix(infra-cli): use the real lab project and prefer the lab identity
+
 ## [0.3.4] - 2026-10-08
 
 ### Fixed
