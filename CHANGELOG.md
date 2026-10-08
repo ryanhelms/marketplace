@@ -7,6 +7,14 @@ All notable changes to this project are documented here. Versions follow
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-10-08
+
+### Added
+
+- **firewalla:** deploy firewalla v0.2.0 (f2813ec)
+  - Added: **firewalla:** build from lab-infrastructure@46a76f0 (since 6c5eca4) (dc90844, v0.2.0)
+    - feat(infra-cli): add check for registry and Infisical drift
+
 ## [0.4.0] - 2026-10-08
 
 ### Added
