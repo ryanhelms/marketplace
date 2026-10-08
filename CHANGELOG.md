@@ -7,6 +7,14 @@ All notable changes to this project are documented here. Versions follow
 
 ## [Unreleased]
 
+## [0.3.6] - 2026-10-08
+
+### Fixed
+
+- **firewalla:** deploy firewalla v0.1.4 (7fbdc18)
+  - Fixed: **firewalla:** build from lab-infrastructure@49436fe (since e7d43b4) (e88c0d0, v0.1.4)
+    - fix(infra-cli): use the real lab project and prefer the lab identity
+
 ## [0.3.5] - 2026-10-08
 
 ### Fixed
