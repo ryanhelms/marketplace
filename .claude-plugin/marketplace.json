@@ -1,0 +1,20 @@
+{
+  "name": "ryanhelms",
+  "owner": { "name": "ryanhelms" },
+  "metadata": {
+    "description": "Private lab plugins for lab: vendored UniFi (UDM) and Firewalla MCP servers.",
+    "version": "0.1.0"
+  },
+  "plugins": [
+    {
+      "name": "unifi",
+      "source": "./plugins/unifi",
+      "description": "UniFi Dream Machine Pro (UDM) MCP: full Network Integration API coverage plus legacy DHCP/port-forward tools. Reads open; writes gated."
+    },
+    {
+      "name": "firewalla",
+      "source": "./plugins/firewalla",
+      "description": "Firewalla MSP MCP: boxes, devices, rules, flows, alarms, target lists, statistics. Reads open; writes gated."
+    }
+  ]
+}
