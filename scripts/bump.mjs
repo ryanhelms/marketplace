@@ -3,7 +3,8 @@
 // tag and renders the CHANGELOG.md section; this script adds any hand-written [Unreleased] notes,
 // sets the version file, commits, tags and pushes. Only feat, fix, perf, revert and breaking
 // commits release; other types wait and are listed in the next release.
-// Version file: VERSION, else package.json, else .claude-plugin/marketplace.json (metadata.version).
+// Version files: VERSION, else package.json, else .claude-plugin/marketplace.json (metadata.version);
+// every other tracked, publishable (non-private) package.json follows the same version.
 // A plugin's plugin.json is never versioned: an explicit version pins consumers instead of following commits.
 // Usage: scripts/bump.mjs [--dry-run]
 // Synced from marketplace/kit by scripts/sync-kit.sh: edit it there.
@@ -43,11 +44,13 @@ if (dry) { console.log(`${last || "(no tag)"} -> ${next}\n\n${section}`); proces
 const at = cl.search(/^## (?!\[Unreleased\])/m);
 writeFileSync("CHANGELOG.md", at < 0 ? `${cl.trimEnd()}\n\n${section}\n` : `${cl.slice(0, at)}${section}\n\n${cl.slice(at)}`);
 const files = ["CHANGELOG.md"];
-if (versionFile) {
+const packages = git("ls-files", "*package.json").split("\n")
+  .filter((f) => f && f !== "package.json" && !f.includes("node_modules/") && !JSON.parse(readFileSync(f, "utf8")).private);
+for (const f of [versionFile, ...packages].filter(Boolean)) {
   const v = next.replace(/^v/, "");
-  const text = readFileSync(versionFile, "utf8");
-  writeFileSync(versionFile, versionFile === "VERSION" ? `${v}\n` : text.replace(/"version":\s*"[^"]+"/, `"version": "${v}"`));
-  files.push(versionFile);
+  const text = readFileSync(f, "utf8");
+  writeFileSync(f, f === "VERSION" ? `${v}\n` : text.replace(/"version":\s*"[^"]+"/, `"version": "${v}"`));
+  files.push(f);
 }
 git("add", ...files);
 git("commit", "--quiet", "-m", `chore(release): ${next}`);
