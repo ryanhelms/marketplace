@@ -2,12 +2,12 @@
 # Copy the release kit (kit/) into every lab repo so all of them commit, version, changelog and build
 # the same way, then commit and push each repo where it changed. Edit the kit here, never a copy.
 # Usage: scripts/sync-kit.sh [repo...]
-#   default: marketplace, every <plugin>-plugin in marketplace.json, infra-cli, lab-infrastructure, lab
+#   default: marketplace, every <plugin>-plugin in marketplace.json, lab-infrastructure, lab
 # Sibling repos live beside this one (override with PLUGINS_DIR).
 set -euo pipefail
 cd "$(dirname "$0")/.."
 M="$PWD"; P="${PLUGINS_DIR:-$M/..}"
-[ $# -gt 0 ] || set -- marketplace $(node -p 'require("./.claude-plugin/marketplace.json").plugins.map(p=>p.name+"-plugin").join(" ")') infra-cli lab-infrastructure lab
+[ $# -gt 0 ] || set -- marketplace $(node -p 'require("./.claude-plugin/marketplace.json").plugins.map(p=>p.name+"-plugin").join(" ")') lab-infrastructure lab
 for r in "$@"; do
   d="$P/$r"; [ "$r" = marketplace ] && d="$M"
   [ -d "$d/.git" ] || { echo "skip $r: not cloned at $d"; continue; }

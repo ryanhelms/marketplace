@@ -1,5 +1,5 @@
 ## Commits and releases
-Every repo in the lab workspace (`lab`, `lab-infrastructure`, `infra-cli`, `marketplace` and each
+Every repo in the lab workspace (`lab`, `lab-infrastructure`, `marketplace` and each
 `<plugin>-plugin`) uses the same release kit, synced from `marketplace/kit` by
 `marketplace/scripts/sync-kit.sh`. Edit the kit there, never a copy.
 
@@ -11,7 +11,8 @@ Every repo in the lab workspace (`lab`, `lab-infrastructure`, `infra-cli`, `mark
 - **Release**: `scripts/bump.mjs` (`--dry-run` to preview). [git-cliff](https://git-cliff.org)
   (`cliff.toml`, run through `npx`, nothing to install) picks the version and renders every commit
   since the last `vX.Y.Z` tag as a new `CHANGELOG.md` section, led by any hand-written `[Unreleased]`
-  notes. The script then sets the version file (`VERSION`, `package.json` or `marketplace.json`),
+  notes. The script then sets the version file (`VERSION`, `package.json` or `marketplace.json`)
+  and every publishable `package.json` in the repo (such as `lab-infrastructure/infra-cli`),
   commits, tags and pushes.
 - **Plugins**: `scripts/build.sh` rebuilds from `../lab-infrastructure/mcp` and commits with the
   highest type among the source commits. Deploy with `marketplace/scripts/deploy.sh <plugin>`, which
