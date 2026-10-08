@@ -7,6 +7,14 @@ All notable changes to this project are documented here. Versions follow
 
 ## [Unreleased]
 
+## [0.6.3] - 2026-10-08
+
+### Fixed
+
+- **infra-cli:** deploy infra-cli v0.2.1 (732e458)
+  - Fixed: **infra-cli:** build from lab-infrastructure@9bffd26 (since 46a76f0) (569bdd8, v0.2.1)
+    - fix(registry): keep single-instance device keys in the global environment
+
 ## [0.6.2] - 2026-10-08
 
 ### Fixed
