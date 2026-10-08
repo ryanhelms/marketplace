@@ -1,0 +1,11 @@
+#!/usr/bin/env bash
+# In lab-infrastructure only: after a commit that touches a plugin's sources, rebuild, release and
+# deploy that plugin (marketplace/scripts/deploy.sh --affected). Elsewhere it does nothing.
+# Skip once with LAB_AUTODEPLOY=0 git commit ...
+# Synced from marketplace/kit by scripts/sync-kit.sh: edit it there.
+top=$(git rev-parse --show-toplevel)
+[ "$(basename "$top")" = lab-infrastructure ] && [ "${LAB_AUTODEPLOY:-1}" != 0 ] || exit 0
+deploy="${PLUGINS_DIR:-$top/..}/marketplace/scripts/deploy.sh"
+[ -x "$deploy" ] || { echo "post-commit: $deploy not found; plugins not auto-deployed" >&2; exit 0; }
+"$deploy" --affected HEAD || echo "post-commit: auto-deploy failed; fix it and run: $deploy --affected HEAD" >&2
+exit 0
