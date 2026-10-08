@@ -7,6 +7,13 @@ All notable changes to this project are documented here. Versions follow
 
 ## [Unreleased]
 
+## [0.3.2] - 2026-10-08
+
+### Fixed
+
+- **infra-cli:** deploy infra-cli v0.1.2 (1b71b5a)
+  - Fixed: **skill:** say which MCP servers run on agents02 (2f2a421, v0.1.2)
+
 ## [0.3.1] - 2026-10-08
 
 ### Fixed
