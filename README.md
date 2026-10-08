@@ -21,7 +21,7 @@ Reads are open; writes and deletes are gated behind `confirm=true`.
 ## Credentials
 Neither plugin embeds a secret. Each server reads its key (`UNIFI_API_KEY` /
 `FIREWALLA_MSP_TOKEN`) from the environment, and its `.mcp.json` sources
-`~/.config/lab/lab-mcp.env` first. Populate that once with the lab CLI:
+`~/.config/lab/lab-mcp.env` first. Populate that once with the lab CLI (`lab-infrastructure/infra-cli`):
 ```
 infra-cli export --mcp --file ~/.config/lab/lab-mcp.env
 ```
