@@ -14,5 +14,6 @@ for p in "$@"; do
   [ -d "$src/specs" ] && cp -r "$src/specs" "$dst/" || true
   # Internal plugins carry no version: an explicit one pins consumers instead of following commits.
   node -e 'const f=process.argv[1],j=require(f);if("version" in j){delete j.version;require("fs").writeFileSync(f,JSON.stringify(j,null,2)+"\n")}' "$dst/.claude-plugin/plugin.json"
+  echo "$(git -C "$src" describe --tags --always --dirty) $(git -C "$src" rev-parse --short HEAD)" > "$dst/.vendored-from"
   echo "vendored $p"
 done

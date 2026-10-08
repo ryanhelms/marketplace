@@ -1,10 +1,11 @@
 # Changelog
 
-Deploys of vendored plugins, newest first. Written by `scripts/deploy.sh`; each entry names the
-plugin repo commit it was vendored from. Plugins carry no `version`, so consumers update by
-marketplace commit SHA.
+All notable changes to this project are documented here. Versions follow
+[Semantic Versioning](https://semver.org) and are derived from
+[Conventional Commits](https://www.conventionalcommits.org) by `scripts/bump.mjs`.
 
-## 2026-10-08
+## [0.1.0] - 2026-10-08
 
-- **marketplace**: drop pinned plugin versions so consumers auto-update
-- **marketplace**: lab plugin marketplace with vendored unifi + firewalla
+### Added
+
+- lab plugin marketplace with vendored unifi + firewalla (2d27518)

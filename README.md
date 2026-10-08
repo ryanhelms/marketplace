@@ -30,13 +30,15 @@ cloud API and runs anywhere.
 
 ## Deploying a plugin
 Local/manual, no CI. Plugin repos are siblings of this one (`../<plugin>-plugin`; override with `PLUGINS_DIR`).
-1. In the plugin repo: `scripts/build.sh`, then commit and push.
-2. Here: `scripts/deploy.sh <plugin> ["changelog message"]`.
+1. In the plugin repo: `scripts/build.sh`, commit with a Conventional Commit, then `scripts/bump.mjs`
+   to release it (tag `vX.Y.Z`, `CHANGELOG.md`, push).
+2. Here: `scripts/deploy.sh <plugin>`.
 
-`deploy.sh` re-vendors that one plugin, adds a dated `CHANGELOG.md` entry naming the plugin
-commit (the message defaults to that commit's subject), then commits and pushes the marketplace.
-It refuses to run if either repo has uncommitted changes, and does nothing if the plugin is
-unchanged. Vendoring strips any `version` from `plugin.json`, so consumers follow commits.
+`deploy.sh` needs the plugin's HEAD to be a release tag. It re-vendors that plugin, records the
+release in `plugins/<plugin>/.vendored-from`, commits as `fix`, `feat` or `feat!` to match the
+plugin's patch, minor or major change, then runs `scripts/bump.mjs` to release the marketplace.
+It refuses to run if either repo has uncommitted changes and does nothing if the release is
+already deployed. Vendoring strips any `version` from `plugin.json`, so consumers follow commits.
 Consumers then run `claude plugin update <plugin>@ryanhelms` and restart.
 
 `scripts/vendor.sh [plugin...]` re-vendors without committing.
@@ -44,10 +46,19 @@ Consumers then run `claude plugin update <plugin>@ryanhelms` and restart.
 ## Layout
 ```
 .claude-plugin/marketplace.json   # index
-CHANGELOG.md                       # deploy log, written by scripts/deploy.sh
-scripts/deploy.sh                  # vendor one plugin + changelog + commit + push
+CHANGELOG.md                       # release notes, written by scripts/bump.mjs
+scripts/deploy.sh                  # vendor one released plugin, then release the marketplace
+scripts/bump.mjs                   # semver release from Conventional Commits
 plugins/unifi/                     # vendored built plugin
 plugins/firewalla/                 # vendored built plugin
 ```
 
 Built from `ryanhelms/lab-infrastructure` (`mcp/src/{unifi,firewalla}`).
+
+## Commits and releases
+Commit subjects follow [Conventional Commits](https://www.conventionalcommits.org), enforced by
+`scripts/git-hooks/commit-msg` (enable once per clone: `git config core.hooksPath scripts/git-hooks`).
+`feat` releases a minor version, `fix`/`perf`/`revert` a patch, and `feat!:` or a
+`BREAKING CHANGE:` footer a major. `chore`, `docs`, `refactor`, `test`, `build`, `ci` and `style`
+do not release. To release, run `scripts/bump.mjs` (`--dry-run` to preview): it picks the version,
+writes `CHANGELOG.md`, commits, tags `vX.Y.Z` and pushes.
