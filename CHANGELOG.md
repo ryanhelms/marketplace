@@ -7,6 +7,14 @@ All notable changes to this project are documented here. Versions follow
 
 ## [Unreleased]
 
+## [0.6.1] - 2026-10-08
+
+### Fixed
+
+- **unifi:** deploy unifi v0.2.1 (2555dbf)
+  - Fixed: **unifi:** build from lab-infrastructure@9bffd26 (since 46a76f0) (00c3dc4, v0.2.1)
+    - fix(registry): keep single-instance device keys in the global environment
+
 ## [0.6.0] - 2026-10-08
 
 ### Added
