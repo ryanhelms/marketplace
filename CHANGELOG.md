@@ -7,6 +7,22 @@ All notable changes to this project are documented here. Versions follow
 
 ## [Unreleased]
 
+## [0.2.3] - 2026-10-08
+
+### Fixed
+
+- **unifi:** deploy unifi v0.1.2 (a2d3459)
+  - Fixed: make build.sh executable (2993e70, v0.1.2)
+  - Maintenance: record lab-infrastructure@266557b as the build source (112fd4f, v0.1.2)
+  - Maintenance: sync release kit from marketplace (798a160, v0.1.2)
+  - Maintenance: list every commit in the changelog and build from ../lab-infrastructure (884ee50, v0.1.2)
+
+### Maintenance
+
+- sync release kit from marketplace (9d89a77)
+- adopt git-cliff and one release kit for every lab repo (d5aced5)
+- merge each plugin's changelog into the marketplace changelog on deploy (5c13dfa)
+
 ## [0.2.2] - 2026-10-08
 
 ### Fixed

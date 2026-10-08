@@ -3,7 +3,7 @@
   "owner": { "name": "ryanhelms" },
   "metadata": {
     "description": "Private lab plugins for lab: vendored UniFi (UDM) and Firewalla MCP servers.",
-    "version": "0.2.2"
+    "version": "0.2.3"
   },
   "plugins": [
     {
