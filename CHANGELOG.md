@@ -7,6 +7,14 @@ All notable changes to this project are documented here. Versions follow
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-10-08
+
+### Added
+
+- **unifi:** deploy unifi v0.2.0 (ed8c922)
+  - Added: **unifi:** build from lab-infrastructure@46a76f0 (since 6c5eca4) (5dd546b, v0.2.0)
+    - feat(infra-cli): add check for registry and Infisical drift
+
 ## [0.3.10] - 2026-10-08
 
 ### Fixed
