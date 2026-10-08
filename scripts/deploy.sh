@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
-# Deploy one released plugin: re-vendor it, commit with a Conventional Commit type matching the
-# plugin's semver change, then release the marketplace (scripts/bump.mjs: CHANGELOG, version, tag, push).
+# Deploy one plugin: release it if it has unreleased commits (its scripts/bump.mjs writes the plugin's
+# CHANGELOG.md and tags it), re-vendor it, commit with a Conventional Commit type matching the plugin's
+# semver change, then release the marketplace with the plugin's changelog merged into its own.
 # Usage: scripts/deploy.sh <plugin>
-# Release the plugin first, in its repo: scripts/bump.mjs (its HEAD must carry a vX.Y.Z tag).
 set -euo pipefail
 cd "$(dirname "$0")/.."
 die() { echo "$*" >&2; exit 1; }
@@ -12,9 +12,10 @@ node -e 'process.exit(require("./.claude-plugin/marketplace.json").plugins.some(
   || die "$p is not in .claude-plugin/marketplace.json"
 [ -z "$(git status --porcelain)" ] || die "marketplace has uncommitted changes; commit or stash them first"
 [ -z "$(git -C "$src" status --porcelain)" ] || die "$src has uncommitted changes"
-ver=$(git -C "$src" describe --exact-match --tags --match 'v[0-9]*.[0-9]*.[0-9]*' HEAD 2>/dev/null) \
-  || die "$p-plugin HEAD is not a release; run scripts/bump.mjs in $src first"
 git pull --ff-only --quiet
+tag() { git -C "$src" describe --exact-match --tags --match 'v[0-9]*.[0-9]*.[0-9]*' HEAD 2>/dev/null; }
+tag >/dev/null || "$src/scripts/bump.mjs"
+ver=$(tag) || die "$p-plugin has only non-releasing commits (chore, docs, ...) since its last release; nothing to deploy"
 
 prev=$(cut -d' ' -f1 "plugins/$p/.vendored-from" 2>/dev/null || true); prev=${prev%%-*}
 scripts/vendor.sh "$p"
@@ -28,5 +29,7 @@ elif [ "$x" != "$a" ]; then type="feat($p)!"
 elif [ "$y" != "$b" ]; then type="feat($p)"
 else type="fix($p)"; fi
 git commit -q -m "$type: deploy $p $ver" -m "Vendored from $p-plugin@$(git -C "$src" rev-parse --short HEAD) (was ${prev:-not deployed})."
-scripts/bump.mjs
+notes=$(mktemp); trap 'rm -f "$notes"' EXIT
+scripts/plugin-notes.mjs "$p" "$src/CHANGELOG.md" "$prev" "$ver" > "$notes"
+scripts/bump.mjs --notes "$notes"
 echo "deployed $p $ver. Consumers: claude plugin update $p@ryanhelms, then restart."
