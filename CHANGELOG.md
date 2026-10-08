@@ -7,6 +7,12 @@ All notable changes to this project are documented here. Versions follow
 
 ## [Unreleased]
 
+## [0.3.4] - 2026-10-08
+
+### Fixed
+
+- **infra-cli:** deploy infra-cli v0.1.3 (4249ece)
+
 ## [0.3.3] - 2026-10-08
 
 ### Fixed
