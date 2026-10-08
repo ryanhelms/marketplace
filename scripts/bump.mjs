@@ -13,9 +13,10 @@ import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 
 process.chdir(fileURLToPath(new URL("..", import.meta.url)));
-const run = (cmd, a) => execFileSync(cmd, a, { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
+// shell:true is needed on Windows so `npx` resolves to npx.cmd (Node can't execFile a .cmd directly).
+const run = (cmd, a, shell = false) => execFileSync(cmd, a, { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], shell }).trim();
 const git = (...a) => run("git", a);
-const cliff = (...a) => run("npx", ["-y", "git-cliff@2.14.2", ...a]);
+const cliff = (...a) => run("npx", ["-y", "git-cliff@2.14.2", ...a], process.platform === "win32");
 const die = (m) => { console.error(m); process.exit(1); };
 const dry = process.argv.includes("--dry-run");
 
