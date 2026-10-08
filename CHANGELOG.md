@@ -7,6 +7,19 @@ All notable changes to this project are documented here. Versions follow
 
 ## [Unreleased]
 
+## [0.3.3] - 2026-10-08
+
+### Fixed
+
+- **firewalla:** deploy firewalla v0.1.3 (9e5718a)
+- deploy.sh must not abort when git-cliff release notes are empty (1b083e2)
+- bump.mjs cross-platform (npx via shell on Windows) (2956966)
+- re-vendor plugins with ~/.config/lab cred path (971be86)
+
+### Maintenance
+
+- sync release kit from marketplace (3ca15d2)
+
 ## [0.3.2] - 2026-10-08
 
 ### Fixed
