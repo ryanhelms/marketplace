@@ -55,7 +55,7 @@ else type="fix($p)"; fi
 notes=$(cd "$src" && npx -y git-cliff@2.14.2 ${prev:+$prev..$ver} --strip all \
   --body '{% for c in commits | sort(attribute="group") %}- {{ c.group | striptags | trim }}: {% if c.scope %}**{{ c.scope }}:** {% endif %}{{ c.message }} ({{ c.id | truncate(length=7, end="") }}, {{ version }})
 {% if c.body and c.message is starting_with("build from ") %}{{ c.body | trim | indent(prefix="  ", first=true) }}
-{% endif %}{% endfor %}' 2>/dev/null)
+{% endif %}{% endfor %}' 2>/dev/null || true)
 git commit -q -m "$type: deploy $p $ver" -m "$notes"
 scripts/bump.mjs
 echo "deployed $p $ver. Consumers: claude plugin update $p@ryanhelms, then restart."
