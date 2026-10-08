@@ -29,34 +29,30 @@ The UniFi plugin must run on a host that can reach the UDM (LAN-only); the Firew
 cloud API and runs anywhere.
 
 ## Deploying a plugin
-Local/manual, no CI. Plugin repos are siblings of this one (`../<plugin>-plugin`; override with `PLUGINS_DIR`).
-1. In the plugin repo: `scripts/build.sh` (builds from `../lab-infrastructure/mcp`), then commit
-   with a Conventional Commit.
-2. Here: `scripts/deploy.sh <plugin>`.
+Clone the lab repos side by side (`marketplace`, `<plugin>-plugin`, `lab-infrastructure`), commit
+the source change in `lab-infrastructure` with a Conventional Commit, then run here:
+```
+scripts/deploy.sh <plugin>
+```
+It syncs the release kit into the plugin repo, rebuilds the plugin (committing it as `feat`/`fix`/`feat!`
+to match the source commits), releases the plugin, vendors it, and releases the marketplace. Each
+changelog lists the changes below it: the plugin's lists the source commits, the marketplace's lists
+the plugin's release notes. It refuses to run with uncommitted changes, and does nothing when the
+plugin has only non-releasing commits. Vendoring strips any `version` from `plugin.json`, so
+consumers follow commits: they run `claude plugin update <plugin>@ryanhelms` and restart.
 
-`deploy.sh` does the rest:
-- releases the plugin if it has unreleased commits (its `scripts/bump.mjs` writes the plugin's own
-  `CHANGELOG.md` from every commit and tags `vX.Y.Z`);
-- re-vendors it, including its `CHANGELOG.md`, and records the release in `plugins/<plugin>/.vendored-from`;
-- commits as `fix`, `feat` or `feat!` to match the plugin's patch, minor or major change;
-- releases the marketplace with every plugin release since the last deploy merged into this
-  `CHANGELOG.md` under `### <plugin> [x.y.z]` (`scripts/plugin-notes.mjs`).
-
-It refuses to run if either repo has uncommitted changes, or if the plugin has only non-releasing
-commits (chore, docs, ...). Vendoring strips any `version` from `plugin.json`, so consumers follow
-commits. Consumers then run `claude plugin update <plugin>@ryanhelms` and restart.
-
-`scripts/vendor.sh [plugin...]` re-vendors without committing.
+`scripts/vendor.sh [plugin...]` re-vendors without committing. `scripts/sync-kit.sh [repo...]`
+pushes `kit/` (release script, commit hook, git-cliff config, plugin build script, README section)
+to every lab repo.
 
 ## Layout
 ```
 .claude-plugin/marketplace.json   # index
-CHANGELOG.md                       # release notes, written by scripts/bump.mjs
-scripts/deploy.sh                  # vendor one released plugin, then release the marketplace
-scripts/bump.mjs                   # semver release from Conventional Commits
-scripts/plugin-notes.mjs           # extract plugin changelog releases for the merge
-plugins/unifi/                     # vendored built plugin
-plugins/firewalla/                 # vendored built plugin
+kit/                               # release kit synced to every lab repo (edit here only)
+plugins/<plugin>/                  # vendored built plugin (+ .vendored-from: release and commit)
+scripts/deploy.sh                  # build, release and vendor one plugin, then release the marketplace
+scripts/sync-kit.sh                # copy kit/ into every lab repo
+scripts/vendor.sh                  # re-vendor without committing
 ```
 
 Built from `ryanhelms/lab-infrastructure` (`mcp/src/{unifi,firewalla}`).
