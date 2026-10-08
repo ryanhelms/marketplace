@@ -7,6 +7,15 @@ All notable changes to this project are documented here. Versions follow
 
 ## [Unreleased]
 
+## [0.6.0] - 2026-10-08
+
+### Added
+
+- **infra-cli:** deploy infra-cli v0.2.0 (7521b93)
+  - Added: **infra-cli:** build from lab-infrastructure@46a76f0 (since 6c5eca4) (e700392, v0.2.0)
+    - feat(infra-cli): add check for registry and Infisical drift
+  - Added: **skill:** document infra-cli check (ef197e8, v0.2.0)
+
 ## [0.5.0] - 2026-10-08
 
 ### Added
