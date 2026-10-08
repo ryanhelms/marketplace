@@ -7,6 +7,15 @@ All notable changes to this project are documented here. Versions follow
 
 ## [Unreleased]
 
+## [0.3.7] - 2026-10-08
+
+### Fixed
+
+- **infra-cli:** deploy infra-cli v0.1.4 (e33b1b6)
+  - Fixed: **infra-cli:** build from lab-infrastructure@49436fe (since e7d43b4) (b42f9da, v0.1.4)
+    - fix(infra-cli): use the real lab project and prefer the lab identity
+  - Fixed: **skill:** drop INFISICAL_PROJECT_ID from the documented overrides (6bef38a, v0.1.4)
+
 ## [0.3.6] - 2026-10-08
 
 ### Fixed
