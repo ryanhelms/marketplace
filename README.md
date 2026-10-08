@@ -8,8 +8,11 @@ servers as installable plugins (built bundles committed in, not submodules).
   DHCP/port-forward tools. Source: `ryanhelms/unifi-plugin`.
 - **firewalla** — Firewalla MSP MCP: boxes, devices, rules, flows, alarms, target lists, stats.
   Source: `ryanhelms/firewalla-plugin`.
+- **infra-cli** — skill wrapping the lab `infra-cli` binary (in the skill's `references/`): read lab
+  Infisical secrets on any machine and write the env file the two MCPs load. Source:
+  `ryanhelms/infra-cli-plugin`; binary from `lab-infrastructure/infra-cli`.
 
-Reads are open; writes and deletes are gated behind `confirm=true`.
+The MCP plugins' reads are open; writes and deletes are gated behind `confirm=true`.
 
 ## Use
 ```
@@ -29,11 +32,16 @@ The UniFi plugin must run on a host that can reach the UDM (LAN-only); the Firew
 cloud API and runs anywhere.
 
 ## Deploying a plugin
-Clone the lab repos side by side (`marketplace`, `<plugin>-plugin`, `lab-infrastructure`), commit
-the source change in `lab-infrastructure` with a Conventional Commit, then run here:
+Clone the lab repos side by side (`marketplace`, each `<plugin>-plugin`, `lab-infrastructure`) and
+commit the source change in `lab-infrastructure` with a Conventional Commit. That is all: its
+`post-commit` hook runs `scripts/deploy.sh --affected HEAD`, which deploys every plugin whose
+sources the commit touched (skip once with `LAB_AUTODEPLOY=0`). To deploy one plugin by hand:
 ```
 scripts/deploy.sh <plugin>
 ```
+A plugin's sources are listed by its `scripts/build.sh --sources`: MCP plugins (`.mcp.json`) bundle
+`mcp/src/<plugin>`; any plugin can copy files with a `build.map` (`<lab-infrastructure path> <plugin
+path>` per line), which is how the infra-cli binary lands in the skill's `references/`.
 It syncs the release kit into the plugin repo, rebuilds the plugin (committing it as `feat`/`fix`/`feat!`
 to match the source commits), releases the plugin, vendors it, and releases the marketplace. Each
 changelog lists the changes below it: the plugin's lists the source commits, the marketplace's lists

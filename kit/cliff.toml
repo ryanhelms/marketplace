@@ -50,5 +50,7 @@ commit_parsers = [
 ]
 
 [bump]
+# A repo with no release yet starts at v0.1.0 (keeps the "v" the tag pattern requires).
+initial_tag = "v0.1.0"
 features_always_bump_minor = true
 breaking_always_bump_major = true

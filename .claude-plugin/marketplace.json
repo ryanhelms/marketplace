@@ -1,8 +1,10 @@
 {
   "name": "ryanhelms",
-  "owner": { "name": "ryanhelms" },
+  "owner": {
+    "name": "ryanhelms"
+  },
   "metadata": {
-    "description": "Private lab plugins for lab: vendored UniFi (UDM) and Firewalla MCP servers.",
+    "description": "Private lab plugins for lab: vendored UniFi (UDM) and Firewalla MCP servers, and the infra-cli secrets skill.",
     "version": "0.2.4"
   },
   "plugins": [
@@ -15,6 +17,11 @@
       "name": "firewalla",
       "source": "./plugins/firewalla",
       "description": "Firewalla MSP MCP: boxes, devices, rules, flows, alarms, target lists, statistics. Reads open; writes gated."
+    },
+    {
+      "name": "infra-cli",
+      "source": "./plugins/infra-cli",
+      "description": "infra-cli skill: read lab Infisical secrets on any machine and write the unifi/firewalla MCP env file. Names by default; values on request."
     }
   ]
 }

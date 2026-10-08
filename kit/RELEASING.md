@@ -14,6 +14,8 @@ Every repo in the lab workspace (`lab`, `lab-infrastructure`, `marketplace` and 
   notes. The script then sets the version file (`VERSION`, `package.json` or `marketplace.json`)
   and every publishable `package.json` in the repo (such as `lab-infrastructure/infra-cli`),
   commits, tags and pushes.
-- **Plugins**: `scripts/build.sh` rebuilds from `../lab-infrastructure/mcp` and commits with the
-  highest type among the source commits. Deploy with `marketplace/scripts/deploy.sh <plugin>`, which
-  builds, releases the plugin, vendors it and merges its changelog into the marketplace release.
+- **Plugins**: `scripts/build.sh` rebuilds from `../lab-infrastructure` (an MCP bundle and/or the
+  files in `build.map`) and commits with the highest type among the source commits. A commit in
+  `lab-infrastructure` that touches a plugin's sources deploys it automatically (`post-commit` hook
+  → `marketplace/scripts/deploy.sh --affected HEAD`): build, plugin release, vendor, and a marketplace
+  release whose changelog includes the plugin's. `LAB_AUTODEPLOY=0` skips it once.

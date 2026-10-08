@@ -14,8 +14,9 @@ for r in "$@"; do
   mkdir -p "$d/scripts" "$d/.githooks"
   install -m 755 kit/bump.mjs "$d/scripts/bump.mjs"
   install -m 755 kit/commit-msg "$d/.githooks/commit-msg"
+  install -m 755 kit/post-commit "$d/.githooks/post-commit"
   install -m 644 kit/cliff.toml "$d/cliff.toml"
-  files=(scripts/bump.mjs .githooks/commit-msg cliff.toml)
+  files=(scripts/bump.mjs .githooks/commit-msg .githooks/post-commit cliff.toml)
   if [ -f "$d/.claude-plugin/plugin.json" ]; then install -m 755 kit/build.sh "$d/scripts/build.sh"; files+=(scripts/build.sh); fi
   # README: replace (or append) the "## Commits and releases" section with kit/RELEASING.md.
   node -e 'const fs=require("fs"),[f,k]=process.argv.slice(1),s=fs.existsSync(f)?fs.readFileSync(f,"utf8"):"",t=fs.readFileSync(k,"utf8").trim();

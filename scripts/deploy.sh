@@ -7,9 +7,26 @@
 #     with the plugin's release notes in the commit body;
 #  5. scripts/bump.mjs here: the marketplace release, whose changelog renders those notes.
 # Usage: scripts/deploy.sh <plugin>
+#        scripts/deploy.sh --affected <lab-infrastructure commit>
+#          deploys every plugin whose sources (its build.sh --sources) that commit touched; run by
+#          lab-infrastructure's post-commit hook, which first needs the commit pushed.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 die() { echo "$*" >&2; exit 1; }
+if [ "${1:-}" = --affected ]; then
+  lab="${PLUGINS_DIR:-$PWD/..}/lab-infrastructure"; rev=$(git -C "$lab" rev-parse "${2:?usage: --affected <commit>}")
+  changed=$(git -C "$lab" diff-tree --no-commit-id --name-only -r "$rev")
+  for p in $(node -p 'require("./.claude-plugin/marketplace.json").plugins.map(p=>p.name).join(" ")'); do
+    s="${PLUGINS_DIR:-$PWD/..}/$p-plugin"
+    [ -x "$s/scripts/build.sh" ] || { echo "skip $p: $s not cloned"; continue; }
+    hit=$("$s/scripts/build.sh" --sources | while read -r path; do grep -m1 -E "^${path//./\.}(/|$)" <<<"$changed" || true; done)
+    [ -n "$hit" ] || continue
+    git -C "$lab" push -q 2>/dev/null || true   # the plugin records this commit as its source
+    echo "== $p: $(git -C "$lab" log -1 --format=%s "$rev")"
+    "$0" "$p" || echo "$p: not deployed (see above)" >&2
+  done
+  exit 0
+fi
 p="${1:?usage: scripts/deploy.sh <plugin>}"
 src="${PLUGINS_DIR:-$PWD/..}/$p-plugin"
 node -e 'process.exit(require("./.claude-plugin/marketplace.json").plugins.some(x=>x.name===process.argv[1])?0:1)' "$p" \
@@ -35,7 +52,7 @@ elif [ "$x" != "$a" ]; then type="feat($p)!"
 elif [ "$y" != "$b" ]; then type="feat($p)"
 else type="fix($p)"; fi
 # The plugin's own changelog entries for ${prev}..${ver}, flattened for the commit body.
-notes=$(cd "$src" && npx -y git-cliff@2.14.2 ${prev:+$prev..}$ver --strip all \
+notes=$(cd "$src" && npx -y git-cliff@2.14.2 ${prev:+$prev..$ver} --strip all \
   --body '{% for c in commits | sort(attribute="group") %}- {{ c.group | striptags | trim }}: {% if c.scope %}**{{ c.scope }}:** {% endif %}{{ c.message }} ({{ c.id | truncate(length=7, end="") }}, {{ version }})
 {% if c.body and c.message is starting_with("build from ") %}{{ c.body | trim | indent(prefix="  ", first=true) }}
 {% endif %}{% endfor %}' 2>/dev/null)
