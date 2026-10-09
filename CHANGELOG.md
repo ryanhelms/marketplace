@@ -7,6 +7,14 @@ All notable changes to this project are documented here. Versions follow
 
 ## [Unreleased]
 
+## [0.14.1] - 2026-10-09
+
+### Fixed
+
+- **infra-cli:** deploy infra-cli v0.7.1 (2a6a682)
+  - Fixed: **infra-cli:** build from lab-infrastructure@685dbe2 (since da8f6b3) (8edaf5b, v0.7.1)
+    - fix(infra-cli): setup never writes through a symlink
+
 ## [0.14.0] - 2026-10-09
 
 ### Added
