@@ -35,7 +35,8 @@ fi
 if [ -f build.map ]; then
   while read -r from to; do
     [ -n "$from" ] && [ "${from:0:1}" != "#" ] || continue
-    mkdir -p "$(dirname "$to")"; cp -p "$LAB/$from" "$to"
+    if [ -d "$LAB/$from" ]; then rm -rf "$to"; mkdir -p "$to"; cp -pR "$LAB/$from/." "$to/"  # a folder: mirror it
+    else mkdir -p "$(dirname "$to")"; cp -p "$LAB/$from" "$to"; fi
   done < build.map
 fi
 
