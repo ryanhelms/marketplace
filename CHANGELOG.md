@@ -7,6 +7,14 @@ All notable changes to this project are documented here. Versions follow
 
 ## [Unreleased]
 
+## [0.9.1] - 2026-10-09
+
+### Fixed
+
+- **infra-cli:** deploy infra-cli v0.3.1 (c2eab27)
+  - Fixed: **infra-cli:** build from lab-infrastructure@aa3672d (since 99b8696) (d224a53, v0.3.1)
+    - docs(firewalla): API token first, owner web login only for console-only work
+
 ## [0.9.0] - 2026-10-09
 
 ### Added
