@@ -15,11 +15,21 @@ servers as installable plugins (built bundles committed in, not submodules).
 The MCP plugins' reads are open; writes and deletes are gated behind `confirm=true`.
 
 ## Use
+The repo is private, so Git on the machine must be signed in to GitHub as `ryanhelms`. On a
+machine that also has a work account, switch first (GitHub CLI):
 ```
-/plugin marketplace add ryanhelms/marketplace
-/plugin install unifi@ryanhelms
-/plugin install firewalla@ryanhelms
+gh auth login --hostname github.com          # once per machine, choose the ryanhelms account
+gh auth switch --hostname github.com --user ryanhelms
+gh auth setup-git                            # make git use gh's login for github.com
 ```
+Otherwise the clone fails with "Repository not found". Then:
+```
+claude plugin marketplace add ryanhelms/marketplace    # or: claude plugin marketplace update ryanhelms
+claude plugin install infra-cli@ryanhelms
+claude plugin install unifi@ryanhelms
+claude plugin install firewalla@ryanhelms
+```
+Restart Claude Code afterwards.
 
 ## Credentials
 Neither plugin embeds a secret. Each server reads its key (`UNIFI_API_KEY` /
