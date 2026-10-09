@@ -7,6 +7,18 @@ All notable changes to this project are documented here. Versions follow
 
 ## [Unreleased]
 
+## [0.11.0] - 2026-10-09
+
+### Added
+
+- **infra-cli:** deploy infra-cli v0.5.0 (130b9e3)
+  - Added: **infra-cli:** build from lab-infrastructure@154a03e (since 975b17b) (4d45d90, v0.5.0)
+    - feat(infra-cli): ssh-key works on Windows
+
+### Fixed
+
+- **deploy:** nothing to release is not a failure (48120e6)
+
 ## [0.10.0] - 2026-10-09
 
 ### Added
