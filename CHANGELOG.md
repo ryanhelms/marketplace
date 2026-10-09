@@ -7,6 +7,15 @@ All notable changes to this project are documented here. Versions follow
 
 ## [Unreleased]
 
+## [0.14.0] - 2026-10-09
+
+### Added
+
+- **infra-cli:** deploy infra-cli v0.7.0 (50a4280)
+  - Added: **infra-cli:** build from lab-infrastructure@da8f6b3 (since 2231008) (fdfb903, v0.7.0)
+    - feat(infra-cli): `setup` puts infra-cli on PATH for every terminal
+  - Added: **infra-cli:** keep infra-cli on PATH in every terminal (3ca753b, v0.7.0)
+
 ## [0.13.0] - 2026-10-09
 
 ### Added
