@@ -7,6 +7,16 @@ All notable changes to this project are documented here. Versions follow
 
 ## [Unreleased]
 
+## [0.9.0] - 2026-10-09
+
+### Added
+
+- **unifi:** deploy unifi v0.4.0 (a74bd2a)
+  - Added: **unifi:** build from lab-infrastructure@1757fb5 (since 3762b03) (e3d158c, v0.4.0)
+    - feat(registry): UDM local admin lab-admin for agents, no MFA
+    - docs(registry): drop UNIFI_LOCAL_PASSWORD; the UDM local admin requires MFA
+    - docs(registry): UNIFI_LOCAL_PASSWORD stored for the local-only lab-admin
+
 ## [0.8.0] - 2026-10-09
 
 ### Added
