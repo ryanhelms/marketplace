@@ -5,7 +5,7 @@
   },
   "metadata": {
     "description": "Private lab plugins for lab: vendored UniFi (UDM) and Firewalla MCP servers, and the infra-cli secrets skill.",
-    "version": "0.12.0"
+    "version": "0.13.0"
   },
   "plugins": [
     {

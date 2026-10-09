@@ -7,6 +7,18 @@ All notable changes to this project are documented here. Versions follow
 
 ## [Unreleased]
 
+## [0.13.0] - 2026-10-09
+
+### Added
+
+- **infra-cli:** deploy infra-cli v0.6.0 (4b6f463)
+  - Added: **infra-cli:** build from lab-infrastructure@2231008 (since df28f2f) (95c3461, v0.6.0)
+    - feat(infisical): attribute lab secret use per machine without audit logs
+
+### Maintenance
+
+- sign in as ryanhelms before adding the private marketplace (3b4625f)
+
 ## [0.12.0] - 2026-10-09
 
 ### Added
