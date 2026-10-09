@@ -7,6 +7,14 @@ All notable changes to this project are documented here. Versions follow
 
 ## [Unreleased]
 
+## [0.11.1] - 2026-10-09
+
+### Fixed
+
+- **infra-cli:** deploy infra-cli v0.5.1 (04db755)
+  - Fixed: **infra-cli:** build from lab-infrastructure@df28f2f (since 154a03e) (f12a7f1, v0.5.1)
+    - docs(registry): old work-laptop01-only SSH key retired
+
 ## [0.11.0] - 2026-10-09
 
 ### Added
