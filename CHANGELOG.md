@@ -7,6 +7,26 @@ All notable changes to this project are documented here. Versions follow
 
 ## [Unreleased]
 
+## [0.10.0] - 2026-10-09
+
+### Added
+
+- **infra-cli:** deploy infra-cli v0.4.0 (e42ef3b)
+  - Added: **infra-cli:** build from lab-infrastructure@975b17b (since aa3672d) (f4ad94d, v0.4.0)
+    - feat(infra-cli): one lab SSH key for every lab host
+    - feat(registry): key login to the Firewalla for agents
+  - Added: **infra-cli:** ship the lab host list and document ssh-key (eaf4723, v0.4.0)
+  - Maintenance: sync release kit from marketplace (9e4f664, v0.4.0)
+  - Maintenance: ignore graft's local index cache (81703a1, v0.4.0)
+
+### Fixed
+
+- **kit:** build.map can copy a folder (b7aa38a)
+
+### Maintenance
+
+- ignore graft's local index cache (d2e1da6)
+
 ## [0.9.1] - 2026-10-09
 
 ### Fixed
