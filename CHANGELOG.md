@@ -7,6 +7,23 @@ All notable changes to this project are documented here. Versions follow
 
 ## [Unreleased]
 
+## [0.12.0] - 2026-10-09
+
+### Added
+
+- **unifi:** deploy unifi v0.5.0 (c4a5ec7)
+  - Added: **unifi:** build from lab-infrastructure@70dcb13 (since 1757fb5) (369d2f7, v0.5.0)
+    - docs(registry): UDM accepts SSH from the Firewalla Wi-Fi segment
+    - feat(infra-cli): one lab SSH key for every lab host
+    - docs(registry): Orbi admin password stored in lab and verified
+    - docs(registry): Firewalla SSH password stored in lab and verified
+    - fix(registry): Orbi credentials belong in the global environment
+    - docs(registry): Firewalla MSP owner login stored in lab global /firewalla
+    - fix(registry): lab cert-manager uses the lab-scoped Cloudflare token
+    - feat(registry): lab-scoped Cloudflare token for lab.net
+  - Maintenance: sync release kit from marketplace (f3e3f4e, v0.5.0)
+  - Maintenance: ignore graft's local index cache (914a4f4, v0.5.0)
+
 ## [0.11.1] - 2026-10-09
 
 ### Fixed
