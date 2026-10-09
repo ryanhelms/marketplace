@@ -7,6 +7,16 @@ All notable changes to this project are documented here. Versions follow
 
 ## [Unreleased]
 
+## [0.8.0] - 2026-10-09
+
+### Added
+
+- **unifi:** deploy unifi v0.3.0 (15b770e)
+  - Added: **unifi:** build from lab-infrastructure@3762b03 (since 9bffd26) (142c0c1, v0.3.0)
+    - docs(registry): record UDM rules for access from the Firewalla Wi-Fi segment
+    - docs(registry): CLOUDFLARE_ZONE_ID is the lab.net zone
+    - feat(registry): gate registry changes on Infisical sync and surface UI drift
+
 ## [0.7.0] - 2026-10-08
 
 ### Added
