@@ -39,7 +39,7 @@ scripts/sync-kit.sh "$p-plugin"
 "$src/scripts/build.sh"
 tag() { git -C "$src" describe --exact-match --tags --match 'v[0-9]*.[0-9]*.[0-9]*' HEAD 2>/dev/null; }
 tag >/dev/null || "$src/scripts/bump.mjs"
-ver=$(tag) || die "$p-plugin has only non-releasing commits (chore, docs, ...) since its last release; nothing to deploy"
+ver=$(tag) || { echo "$p: only non-releasing commits (chore, docs, ...) since its last release; nothing to deploy"; exit 0; }
 
 prev=$(cut -d' ' -f1 "plugins/$p/.vendored-from" 2>/dev/null || true); prev=${prev%%-*}
 scripts/vendor.sh "$p"
