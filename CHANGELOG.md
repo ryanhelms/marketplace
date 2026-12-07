@@ -7,7 +7,16 @@ All notable changes to this project are documented here. Versions follow
 
 ## [Unreleased]
 
+## [0.16.0] - 2026-12-07
+
 - Harness Router 0.1.1 adds a dashboard editor for ordered routing rules and per-tier model failover chains. Preview a prompt locally, then save changes for the next request while active streams continue. The live trace shows which rule selected a backend.
+
+### Added
+
+- **harness-router:** edit model routing rules and inspect live gateway telemetry (e5c88cb)
+- **BP-117:** standing approval, so an enrollment needs no person per request (#4) (5177417)
+- **BP-117:** agent-bus enrollment, credentials encrypted to the new agent's own key (#3) (9ddadd3)
+- **BP-116:** add the Slack adapter to agent-bus (tested against a fake Slack and live) (#2) (f635252)
 
 ## [0.15.0] - 2026-12-07
 
