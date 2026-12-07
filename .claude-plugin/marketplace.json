@@ -22,6 +22,11 @@
       "name": "infra-cli",
       "source": "./plugins/infra-cli",
       "description": "infra-cli skill: read lab Infisical secrets on any machine and write the unifi/firewalla MCP env file. Names by default; values on request."
+    },
+    {
+      "name": "agent-bus",
+      "source": "./plugins/agent-bus",
+      "description": "agent-bus: a local message bus for agents. One envelope, swappable adapters, rooms, a router with allowlist and secret scan, a ticket-record queue, and a watcher that wakes a session only on a new message. No credentials, no network."
     }
   ]
 }

@@ -11,6 +11,9 @@ servers as installable plugins (built bundles committed in, not submodules).
 - **infra-cli** — skill wrapping the lab `infra-cli` binary (in the skill's `references/`): read lab
   Infisical secrets on any machine and write the env file the two MCPs load. Source:
   `ryanhelms/infra-cli-plugin`; binary from `lab-infrastructure/infra-cli`.
+- **agent-bus** — a local message bus for agents (envelope, adapters, rooms, router, ticket-record queue,
+  watcher). Authored in this repository under `plugins/agent-bus`; it has no `<plugin>-plugin` source repo and
+  `scripts/vendor.sh` does not know how to rebuild it.
 
 The MCP plugins' reads are open; writes and deletes are gated behind `confirm=true`.
 

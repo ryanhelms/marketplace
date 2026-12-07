@@ -7,6 +7,10 @@ All notable changes to this project are documented here. Versions follow
 
 ## [Unreleased]
 
+### Added
+
+- **agent-bus:** a messaging plugin that works from any Claude session. One message envelope and a text form any product can carry; a `local` adapter (a directory of numbered, atomically written files, safe for several sessions on one machine) and an in-memory fake; a router with allowlist, loop prevention, dedupe, size limit, secret scan and quiet hours; rooms (create, invite, join, leave, archive, with policy); a record queue that the running session posts to tickets, so the plugin holds no credential; a `watch` command that prints one line per new message for Claude's Monitor tool; a reusable adapter conformance suite; skill and slash commands. Slack, Teams and a network bus are later adapters (see the plugin README, "Adding an adapter").
+
 ## [0.14.1] - 2026-10-09
 
 ### Fixed
