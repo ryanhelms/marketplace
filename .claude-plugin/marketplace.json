@@ -5,7 +5,7 @@
   },
   "metadata": {
     "description": "Private lab plugins for network administration, secrets access, agent messaging, and local LLM routing.",
-    "version": "0.14.1"
+    "version": "0.15.0"
   },
   "plugins": [
     {

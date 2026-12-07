@@ -7,9 +7,16 @@ All notable changes to this project are documented here. Versions follow
 
 ## [Unreleased]
 
+## [0.15.0] - 2026-12-07
+
 ### Added
 
 - **agent-bus:** a messaging plugin that works from any Claude session. One message envelope and a text form any product can carry; a `local` adapter (a directory of numbered, atomically written files, safe for several sessions on one machine) and an in-memory fake; a router with allowlist, loop prevention, dedupe, size limit, secret scan and quiet hours; rooms (create, invite, join, leave, archive, with policy); a record queue that the running session posts to tickets, so the plugin holds no credential; a `watch` command that prints one line per new message for Claude's Monitor tool; a reusable adapter conformance suite; skill and slash commands. Slack, Teams and a network bus are later adapters (see the plugin README, "Adding an adapter").
+
+### Added
+
+- **harness-router:** add the local inference gateway and marketplace plugin (b6f50eb)
+- **BP-115:** add the agent-bus messaging plugin (core, rooms, local adapter, record sink) (#1) (798ca03)
 
 ## [0.14.1] - 2026-10-09
 
