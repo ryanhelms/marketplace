@@ -7,6 +7,8 @@ All notable changes to this project are documented here. Versions follow
 
 ## [Unreleased]
 
+- Harness Router 0.1.1 adds a dashboard editor for ordered routing rules and per-tier model failover chains. Preview a prompt locally, then save changes for the next request while active streams continue. The live trace shows which rule selected a backend.
+
 ## [0.15.0] - 2026-12-07
 
 ### Added
