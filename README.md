@@ -12,8 +12,10 @@ servers as installable plugins (built bundles committed in, not submodules).
   Infisical secrets on any machine and write the env file the two MCPs load. Source:
   `ryanhelms/infra-cli-plugin`; binary from `lab-infrastructure/infra-cli`.
 - **agent-bus** — a local message bus for agents (envelope, adapters, rooms, router, ticket-record queue,
-  watcher). Authored in this repository under `plugins/agent-bus`; it has no `<plugin>-plugin` source repo and
-  `scripts/vendor.sh` does not know how to rebuild it.
+  watcher). It is maintained in this repository under `plugins/agent-bus`.
+- **harness-router** — local Go LLM routing gateway for coding harnesses. It includes protocol
+  adapters, a live observability dashboard, and a setup/calibration skill. Its source and release
+  tools live in [plugins/harness-router](plugins/harness-router/README.md).
 
 The MCP plugins' reads are open; writes and deletes are gated behind `confirm=true`.
 
@@ -31,6 +33,7 @@ claude plugin marketplace add ryanhelms/marketplace    # or: claude plugin marke
 claude plugin install infra-cli@ryanhelms
 claude plugin install unifi@ryanhelms
 claude plugin install firewalla@ryanhelms
+claude plugin install harness-router@ryanhelms
 ```
 Restart Claude Code afterwards.
 
@@ -45,6 +48,8 @@ The UniFi plugin must run on a host that can reach the UDM (LAN-only); the Firew
 cloud API and runs anywhere.
 
 ## Deploying a plugin
+
+For the in-tree harness-router plugin, use its [release and vendoring guide](plugins/harness-router/references/vendoring.md). The following workflow applies to the sibling lab plugin repositories.
 Clone the lab repos side by side (`marketplace`, each `<plugin>-plugin`, `lab-infrastructure`) and
 commit the source change in `lab-infrastructure` with a Conventional Commit. That is all: its
 `post-commit` hook runs `scripts/deploy.sh --affected HEAD`, which deploys every plugin whose

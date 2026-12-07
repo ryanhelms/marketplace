@@ -4,7 +4,7 @@
     "name": "ryanhelms"
   },
   "metadata": {
-    "description": "Private lab plugins for lab: vendored UniFi (UDM) and Firewalla MCP servers, and the infra-cli secrets skill.",
+    "description": "Private lab plugins for network administration, secrets access, agent messaging, and local LLM routing.",
     "version": "0.14.1"
   },
   "plugins": [
@@ -27,6 +27,11 @@
       "name": "agent-bus",
       "source": "./plugins/agent-bus",
       "description": "agent-bus: a local message bus for agents. One envelope, swappable adapters, rooms, a router with allowlist and secret scan, a ticket-record queue, and a watcher that wakes a session only on a new message. No credentials, no network."
+    },
+    {
+      "name": "harness-router",
+      "source": "./plugins/harness-router",
+      "description": "A local LLM routing gateway with workspace-aware decisions, an observability dashboard, and a setup skill."
     }
   ]
 }
