@@ -37623,7 +37623,7 @@ async function runStdio(server) {
   await server.connect(transport);
 }
 
-// src/server/kb/roots.ts
+// ../../packages/okf/dist/kb/roots.js
 import { realpath } from "node:fs/promises";
 import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, resolve, sep } from "node:path";
@@ -46029,10 +46029,10 @@ var EMPTY_COMPLETION_RESULT = {
   }
 };
 
-// src/server/kb/knowledge-base.ts
+// ../../packages/okf/dist/kb/knowledge-base.js
 import { readFile as readFile2 } from "node:fs/promises";
 
-// src/server/okf/rules.ts
+// ../../packages/okf/dist/okf/rules.js
 var rule = (basis, section, summary, severity = "error") => ({
   basis,
   severity,
@@ -46069,7 +46069,7 @@ var RULES = {
   "source-concept": rule("bundle", "plan", "Every cited source id has a sources/<id>.md concept.")
 };
 
-// src/server/okf/parse.ts
+// ../../packages/okf/dist/okf/parse.js
 var import_yaml = __toESM(require_dist2(), 1);
 import { createHash } from "node:crypto";
 function kindOf(path) {
@@ -46139,7 +46139,7 @@ function parseFile(path, bytes3) {
   return { ...base, hasFrontmatter: true, frontmatter: value, frontmatterError: null, body, bodyLine };
 }
 
-// src/server/okf/load.ts
+// ../../packages/okf/dist/okf/load.js
 import { createHash as createHash2 } from "node:crypto";
 import { readFile, readdir, stat } from "node:fs/promises";
 import { join as join2 } from "node:path";
@@ -46193,10 +46193,10 @@ function digestOf(entries) {
   return `sha256:${hash2.digest("hex")}`;
 }
 
-// src/server/okf/check.ts
+// ../../packages/okf/dist/okf/check.js
 import { posix as posix2 } from "node:path";
 
-// src/server/okf/markdown.ts
+// ../../packages/okf/dist/okf/markdown.js
 import { posix } from "node:path";
 var blank = (s) => s.replace(/[^\n]/g, " ");
 var FENCE_OPEN = /^ {0,3}(`{3,}|~{3,})(.*)$/;
@@ -46308,7 +46308,7 @@ function resolveLink(from, raw) {
   return { kind: "inside", path: resolved === "." ? "" : resolved.replace(/\/+$/, "") };
 }
 
-// src/server/okf/check.ts
+// ../../packages/okf/dist/okf/check.js
 var isMapping = (v2) => typeof v2 === "object" && v2 !== null && !Array.isArray(v2);
 var isText = (v2) => typeof v2 === "string" && v2.trim().length > 0;
 var show = (v2) => JSON.stringify(v2) ?? String(v2);
@@ -46617,7 +46617,7 @@ async function checkBundleAt(root, options = {}) {
   return checkBundle(await loadBundle(root), options);
 }
 
-// src/server/okf/format.ts
+// ../../packages/okf/dist/okf/format.js
 var plural2 = (n, word) => `${n} ${word}${n === 1 ? "" : "s"}`;
 function formatReport(report, options = {}) {
   const label = options.label ?? report.root;
@@ -46642,7 +46642,7 @@ function formatReport(report, options = {}) {
   return lines.join("\n");
 }
 
-// src/server/okf/concepts.ts
+// ../../packages/okf/dist/okf/concepts.js
 import { posix as posix3 } from "node:path";
 var isMapping2 = (v2) => typeof v2 === "object" && v2 !== null && !Array.isArray(v2);
 var text = (v2) => typeof v2 === "string" ? v2 : typeof v2 === "number" || typeof v2 === "boolean" ? String(v2) : null;
@@ -46723,7 +46723,7 @@ function folderDescriptions(bundle, into = /* @__PURE__ */ new Map()) {
   return into;
 }
 
-// src/server/okf/terms.ts
+// ../../packages/okf/dist/okf/terms.js
 var STOPWORDS = new Set(
   "a an and are as at be been but by can could did do does for from had has have how i if in into is it its me my no not of on or our so than that the their them then there these they this those to us was we were what when where which who why will with would you your also each only should any all one http https www com org md".split(" ")
 );
@@ -46747,7 +46747,7 @@ function normalizePhrase(text2) {
   return words(text2).filter((w2) => w2.length > 0).join(" ");
 }
 
-// src/server/okf/search.ts
+// ../../packages/okf/dist/okf/search.js
 var INDEX_FORMAT = "mcp-apps-kb-index/1";
 var WEIGHTS = { title: 10, id: 6, tags: 6, description: 4, headings: 3, body: 2 };
 var K1 = 1.2;
@@ -46839,7 +46839,7 @@ var SearchEngine = class {
   }
 };
 
-// src/server/okf/library.ts
+// ../../packages/okf/dist/okf/library.js
 import { stat as stat2 } from "node:fs/promises";
 import { posix as posix4 } from "node:path";
 function staleness(concept, now = /* @__PURE__ */ new Date()) {
@@ -47023,7 +47023,7 @@ async function openLibrary(layers) {
   return new Library(concepts, descriptions, new SearchEngine(data), index);
 }
 
-// src/server/kb/knowledge-base.ts
+// ../../packages/okf/dist/kb/knowledge-base.js
 async function readIndex(file2) {
   let text2;
   try {
@@ -47069,12 +47069,12 @@ function createKnowledgeBase(layers) {
   };
 }
 
-// src/server/kb/writer.ts
+// ../../packages/okf/dist/kb/writer.js
 import { randomBytes } from "node:crypto";
 import { mkdir, readFile as readFile3, rename, rm, writeFile } from "node:fs/promises";
 import { basename as basename2, dirname as dirname2, join as join3, posix as posix6 } from "node:path";
 
-// src/server/kb/files.ts
+// ../../packages/okf/dist/kb/files.js
 var import_yaml2 = __toESM(require_dist2(), 1);
 import { posix as posix5 } from "node:path";
 var YAML_OUT = { defaultStringType: "QUOTE_DOUBLE", defaultKeyType: "PLAIN", lineWidth: 0, flowCollectionPadding: false };
@@ -47210,7 +47210,7 @@ ${entries.join("\n")}
 `;
 }
 
-// src/server/kb/writer.ts
+// ../../packages/okf/dist/kb/writer.js
 var CheckRefused = class extends Error {
   constructor(issues) {
     super(`${issues.length} problem${issues.length === 1 ? "" : "s"} the OKF check found in what would be written`);
@@ -47458,7 +47458,7 @@ init_v4();
 import { readFile as readFile5 } from "node:fs/promises";
 import { join as join5 } from "node:path";
 
-// src/server/kb/page-metadata.ts
+// ../../packages/okf/dist/kb/page-metadata.js
 var MAX_PAGE_BYTES = 256 * 1024;
 var MAX_REDIRECTS = 5;
 var NAMED = { amp: "&", lt: "<", gt: ">", quot: '"', apos: "'", nbsp: " " };
@@ -47731,7 +47731,7 @@ function registerKbAddSource(ctx) {
       const unknown2 = cites.filter((c) => !lib.get(c));
       if (unknown2.length) return refuse(`Nothing was written: no concept has the id ${unknown2.join(", ")}. Find the citing concepts with kb_search.`);
       if (args.id !== void 0 && !SOURCE_ID2.test(args.id)) return refuse(`Nothing was written: the source id "${args.id}" must be letters, digits, dots, hyphens or underscores.`);
-      const meta3 = await fetchPageMetadata(resource, { timeoutMs: ctx.writer.config.fetchTimeoutMs, userAgent: `mcp-apps-kb/${"0.1.0"}` });
+      const meta3 = await fetchPageMetadata(resource, { timeoutMs: ctx.writer.config.fetchTimeoutMs, userAgent: `mcp-apps-kb/${"0.1.1"}` });
       const title = args.title?.replace(/\s+/g, " ").trim() || meta3.title;
       if (!title) {
         return refuse(`Nothing was written: ${meta3.read ? "the page has no title" : `the page could not be read (${meta3.problem})`}, so pass title, with the version it describes.`);
@@ -47862,7 +47862,7 @@ function clampBudget(limit) {
   return Math.min(MAX_BUDGET_BYTES, Math.max(MIN_BUDGET_BYTES, Math.floor(limit)));
 }
 
-// src/server/kb/answer.ts
+// ../../packages/okf/dist/kb/answer.js
 var LIST_BUDGET = BUDGET_BYTES;
 var DETAIL_BUDGET = DETAIL_BUDGET_BYTES;
 var bytes = (s) => Buffer.byteLength(s, "utf8");
@@ -49793,7 +49793,7 @@ function runChecks(input9) {
 // src/server/tools/lint-app.ts
 var FINDINGS_PER_CHECK = 10;
 var MAX_HTML_BYTES = 16 * 1024 * 1024;
-var KIT_NOTE = "The kit's checkViewInvariants (its tool, resource and CSP rules) was not run: lint_app does not call it yet, although @ryanhelms/mcp-kit 0.1.0, which this server bundles, exports it from @ryanhelms/mcp-kit/apps. Its no-animation rule runs here as the no-animation check, through the kit's own findAnimation. Check the other rules by hand; the kit's README lists them.";
+var KIT_NOTE = "The kit's checkViewInvariants (its tool, resource and CSP rules) was not run: lint_app does not call it yet, although @ryanhelms/mcp-kit 0.1.1, which this server bundles, exports it from @ryanhelms/mcp-kit/apps. Its no-animation rule runs here as the no-animation check, through the kit's own findAnimation. Check the other rules by hand; the kit's README lists them.";
 function htmlOf(resource) {
   if (!resource) return null;
   const entries = [resource, ...Array.isArray(resource.contents) ? resource.contents : []];
@@ -49971,7 +49971,7 @@ var kbExampleView = defineView({
   }
 });
 
-// src/server/kb/lifecycle.ts
+// ../../packages/okf/dist/kb/lifecycle.js
 var LIFECYCLE_VERSIONS = "MCP Apps specification 2026-01-26, @modelcontextprotocol/ext-apps 1.7.5";
 var DISCOVERY = {
   text: "Before step 1 the host lists the tool, finds its _meta.ui.resourceUri and reads that ui:// resource. A web host loads the view through a sandbox proxy on another origin.",
@@ -50311,7 +50311,7 @@ function registerKbViews(server, context) {
 var SERVER_NAME = "mcp-apps-kb";
 function createServer(options) {
   const server = new McpServer(
-    { name: SERVER_NAME, version: "0.1.0" },
+    { name: SERVER_NAME, version: "0.1.1" },
     {
       instructions: "Docs server for building MCP Apps. It holds a knowledge bundle in OKF 0.2 on the MCP Apps spec, the ext-apps SDK, AG-UI and CopilotKit. Start with kb_search, then kb_read the ids it returns. kb_recipe answers how to do a task, kb_diagnose a symptom, kb_example a worked view, kb_lifecycle the message sequence. lint_app checks a view. kb_list and kb_sources browse; kb_check reports conformance. Every answer names each concept's type, status and staleness; treat a STALE, draft or local concept as a lead to check, not a fact. The [WRITE] tools (kb_add_source, kb_write_concept, kb_edit_concept, kb_verify, kb_promote) write to MCP_APPS_KB_WRITE_ROOT when it is set, otherwise to a local overlay in ~/.config/mcp-app-developer/kb, never to the installed plugin; say where before writing. Call kb_verify only when the person says they checked that concept."
     }
