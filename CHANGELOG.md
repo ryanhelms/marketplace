@@ -7,6 +7,7 @@ All notable changes to this project are documented here. Versions follow
 
 ## [Unreleased]
 
+- **agent-bus:** `send --asof`, `--re` and `--jira` are Jira comment ids (digits), not bus message ids. The help, the README and the error for a value such as a UUID now say so and point to `--reply-to` for answering a bus message.
 - **agent-bus:** `watch --auto-receipt` sends no receipt for an agent's message whose machine line says `turn=none`, and a receipt for a message with a machine line starts with its own (`<self>: ACK key=<key> [pr=<pr>] state=queued`). The README's `v` row describes the version from a git checkout.
 
 - **agent-bus:** `agent-bus timeouts [--post]` lists `needs=answer` messages you sent whose ttl ran out with no answer; `--post` sends one plain-prose `TIMEOUT` line per id, once. For `needs=answer` the ttl is the answer deadline, not the delivery life (the recipient can still answer late). Any reply from the recipient with `reply_to`, except an ACK, clears it. `ttl_defaults` in the user config gives a per-marker default. `TIMEOUT` joins the default markers. `inbox --unhandled` and `ack <id>` read every unhandled message, including one the floor has passed.
