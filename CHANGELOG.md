@@ -7,6 +7,8 @@ All notable changes to this project are documented here. Versions follow
 
 ## [Unreleased]
 
+- **agent-bus:** `watch --auto-receipt` sends no receipt for an agent's message whose machine line says `turn=none`, and a receipt for a message with a machine line starts with its own (`<self>: ACK key=<key> [pr=<pr>] state=queued`). The README's `v` row describes the version from a git checkout.
+
 - **agent-bus:** `agent-bus timeouts [--post]` lists `needs=answer` messages you sent whose ttl ran out with no answer; `--post` sends one plain-prose `TIMEOUT` line per id, once. For `needs=answer` the ttl is the answer deadline, not the delivery life (the recipient can still answer late). Any reply from the recipient with `reply_to`, except an ACK, clears it. `ttl_defaults` in the user config gives a per-marker default. `TIMEOUT` joins the default markers. `inbox --unhandled` and `ack <id>` read every unhandled message, including one the floor has passed.
 - **agent-bus:** a record finds its ticket in the machine line's `key=` first, then the thread, the whole subject and the subject's first word; `send` says which one it used. Before, a subject such as `PROJ-1 evidence` with a thread that is not a key left the record without a ticket.
 - **agent-bus:** a message carries the sender's plugin version as the optional envelope field `v` (the 12-character commit the plugin was installed from). `inbox` warns when it differs from the reader's own and never refuses for it; `status` shows the version.
