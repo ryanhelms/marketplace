@@ -7,6 +7,12 @@ All notable changes to this project are documented here. Versions follow
 
 ## [Unreleased]
 
+## [1.0.2] - 2026-12-08
+
+### Fixed
+
+- **vendor:** validate before dropping the plugin's version (#3) (685f503)
+
 ## [1.0.1] - 2026-12-08
 
 ### Fixed
