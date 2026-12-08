@@ -7,6 +7,7 @@ All notable changes to this project are documented here. Versions follow
 
 ## [Unreleased]
 
+- **agent-bus:** a message the reader could not decode (a person's plain text, before the human channel) no longer stays hidden below the floor after an update: the floor file records an epoch, and a floor from another epoch (or the old bare-cursor format) is ignored once, so the next read finds it. `doctor --read` adds `inbox.below_floor`, a count of unhandled messages below the floor, with the fix line `inbox --unhandled`.
 - **agent-bus:** `send --asof`, `--re` and `--jira` are Jira comment ids (digits), not bus message ids. The help, the README and the error for a value such as a UUID now say so and point to `--reply-to` for answering a bus message.
 - **agent-bus:** `watch --auto-receipt` sends no receipt for an agent's message whose machine line says `turn=none`, and a receipt for a message with a machine line starts with its own (`<self>: ACK key=<key> [pr=<pr>] state=queued`). The README's `v` row describes the version from a git checkout.
 
