@@ -7,6 +7,16 @@ All notable changes to this project are documented here. Versions follow
 
 ## [Unreleased]
 
+## [1.0.1] - 2026-12-08
+
+### Fixed
+
+- **ci:** pass the vendor prebuild command through the environment (#2) (346f30d)
+
+### Maintenance
+
+- run gitleaks from its release over the full history (b09c03f)
+
 ## [1.0.0] - 2026-12-08
 
 - This marketplace is now public. The lab plugins (unifi, firewalla, infra-cli) moved to a private marketplace. CI-built plugins (mcp-app-developer, modsmith) are vendored by the shared workflow `.github/workflows/vendor.yml`, which any plugin repo can call.
