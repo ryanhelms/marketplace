@@ -7,6 +7,8 @@ All notable changes to this project are documented here. Versions follow
 
 ## [Unreleased]
 
+## [1.0.0] - 2026-12-08
+
 - This marketplace is now public. The lab plugins (unifi, firewalla, infra-cli) moved to a private marketplace. CI-built plugins (mcp-app-developer, modsmith) are vendored by the shared workflow `.github/workflows/vendor.yml`, which any plugin repo can call.
 
 - **agent-bus:** a message the reader could not decode (a person's plain text, before the human channel) no longer stays hidden below the floor after an update: the floor file records an epoch, and a floor from another epoch (or the old bare-cursor format) is ignored once, so the next read finds it. `doctor --read` adds `inbox.below_floor`, a count of unhandled messages below the floor, with the fix line `inbox --unhandled`.
@@ -18,6 +20,44 @@ All notable changes to this project are documented here. Versions follow
 - **agent-bus:** a message carries the sender's plugin version as the optional envelope field `v` (the 12-character commit the plugin was installed from). `inbox` warns when it differs from the reader's own and never refuses for it; `status` shows the version.
 
 - **agent-bus:** the machine line. `send --key --state [--pr --head --asof --re --jira --turn]` puts `<sender>: <MARKER> key= pr= head= state=` first in the body, checked before anything is sent; `inbox --json` adds the parsed `line` and `watch` appends its fields. States add `running` (a host run in progress). The parser tolerates prose after the pairs and unknown keys.
+
+### Breaking
+
+- make this the public marketplace (1dc866a)
+
+### Added
+
+- **agent-bus:** answer a message by its ID, and sort the inbox by what needs you (656cdcd)
+- **agent-bus:** switch the messaging route for everyone, and reach an agent by its name (9d7ddfd)
+- **agent-bus:** generate a TLS broker config, add nats provision, and reword the registry as source (13ed564)
+- **agent-bus:** prove broker grants for every role on a real NATS server (c4f63d7)
+- **agent-bus:** export the active protocol as a page that compile restores (22c9ba6)
+- **agent-bus:** compile a protocol bundle from a wiki page and put stores and sources behind contracts (#23) (7e52045)
+- **agent-bus:** release session identities and a shared protocol registry in 0.4.0 (#21) (7beef46)
+- **agent-bus:** release NATS messaging and JetStream mailbox storage (#20) (469f038)
+- **harness-router:** release native sessions and model routing in 0.1.2 (#19) (b36b977)
+- **agent-bus:** release durable messaging and CLI-backed MCP in 0.2.0 (#18) (1dcea9e)
+- **BP-119:** auto-receipts skip turn=none and carry the original's key (#15) (22c73c8)
+- **BP-119:** agent-bus timeouts, one TIMEOUT line per unanswered needs=answer message (#13) (c109e92)
+- **BP-120:** a person's plain text reaches the agents, tagged, with a receipt (#6) (3effc54)
+- **BP-119:** a message carries the sender's plugin version (#12) (05d4bce)
+- **BP-119:** agent-bus doctor, read-only setup checks with one fix line per failure (#10) (15623cb)
+- **BP-119:** agent-bus send builds the machine line; inbox and watch parse it (#8) (f62687b)
+- **BP-119:** records next, one read to post one record (#9) (db2dfb7)
+
+### Fixed
+
+- **BP-119:** messages the old reader dropped stay hidden below the floor; doctor counts them (#17) (8b305d3)
+- **BP-119:** help and errors say --re is a Jira comment id, not a message id (#16) (c6da7fa)
+- **BP-119:** the plugin version comes from the git checkout it runs from (#14) (c4b6f0d)
+- **BP-119:** a record takes its ticket from the machine line (#11) (233fe14)
+- **BP-119:** a project .agent-bus.json cannot set identity or policy (#7) (a169bee)
+- **BP-118:** agent-bus enroll fixes from the first live run (#5) (906dcef)
+
+### Maintenance
+
+- **agent-bus:** phase 2 plan for two machines with the registry as source of truth (a05f31d)
+- **harness-router:** plugin architecture design and implementation plan (#22) (a2da070)
 
 ## [0.16.0] - 2026-12-07
 
