@@ -5,7 +5,7 @@
   },
   "metadata": {
     "description": "Private lab plugins for network administration, secrets access, agent messaging, and local LLM routing.",
-    "version": "0.16.1"
+    "version": "0.17.0"
   },
   "plugins": [
     {
@@ -26,7 +26,7 @@
     {
       "name": "agent-bus",
       "source": "./plugins/agent-bus",
-      "description": "Agent-to-agent messaging over local files or Slack, with private rooms, durable retries, scoped identities, and shared CLI and MCP commands."
+      "description": "Agent-to-agent messaging over local files, Slack or NATS JetStream, with private rooms, pluggable mailbox storage and shared CLI and MCP commands."
     },
     {
       "name": "harness-router",
