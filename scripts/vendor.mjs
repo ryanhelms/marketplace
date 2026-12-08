@@ -6,7 +6,8 @@
 //     paths ship; build output is made in the source repo's CI and lands only
 //     here, never committed in the source repo;
 //   - plugin.json loses its "version": an explicit one pins consumers instead
-//     of following commits;
+//     of following commits (unless vendor.json sets "keepVersion": true, for a
+//     plugin whose launcher pins its own version);
 //   - plugins/<name>/.vendored-from records "v<version> <commit>", the source
 //     release and commit, and is how a later run knows what is already here;
 //   - marketplace.json gets the plugin's entry; metadata.version is never
@@ -125,7 +126,7 @@ function vendor(srcDir, market, sha, skipBuild) {
 
   const destManifest = join(destDir, ".claude-plugin", "plugin.json");
   const shipped = readJson(destManifest);
-  delete shipped.version;
+  if (!spec.keepVersion) delete shipped.version;
   writeJson(destManifest, shipped);
   writeFileSync(join(destDir, ".vendored-from"), `v${manifest.version} ${String(sha).slice(0, 7)}\n`);
 
