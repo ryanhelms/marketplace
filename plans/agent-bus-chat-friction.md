@@ -91,6 +91,14 @@ Step 1 (findings 1, 2 and 3) is built and tested on the live two-agent bus, 2026
 - The startup hook registers the session that `AGENT_BUS_SESSION_ID` pins, so the hook, the MCP server and the CLI agree.
 - Not done from this group: `inbox` does not yet print `to=you`.
 
+Step 2 (findings 5, 6, 7 and 9, and part of 8) is built and tested on the live bus, 2026-12-08. It is not committed.
+
+- A reply sent with `--reply-to` keeps its parent's thread. A new message takes the ticket key that starts its subject, or else its whole subject.
+- `reply <id> <text>` fills in the sender, thread, subject and marker, and marks the original handled.
+- The MCP `send` tool no longer requires `submission_id`. There is an MCP `reply` tool.
+- `inbox` shows what needs the reader first, and closes an ANSWER or ACK to the reader's own message once shown. `--peek` leaves it open.
+- A `--reply-to` id that matches nothing still sends, with a note. It is not refused.
+
 ## Suggested order
 
 | Step | Findings | Why first |
