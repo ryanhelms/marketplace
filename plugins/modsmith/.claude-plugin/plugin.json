@@ -1,0 +1,9 @@
+{
+  "name": "modsmith",
+  "version": "0.1.0",
+  "description": "Build Claude Code mods: rated knowledge of every mod API and community hack, live search of claudemod.com and GitHub, code reuse with attribution, and a Mod Studio pane.",
+  "author": { "name": "ryanhelms" },
+  "repository": "https://github.com/ryanhelms/marketplace-source",
+  "license": "UNLICENSED",
+  "keywords": ["mods", "claude-code", "plugin-development", "mcp-apps", "claudemod"]
+}
