@@ -124,13 +124,15 @@ function vendor(srcDir, market, sha, skipBuild) {
   }
   if (!copied.includes(".claude-plugin")) fail("output must include .claude-plugin");
 
+  // Validate while plugin.json still has its version: strict mode counts a
+  // missing version as a warning, and the marketplace copy drops it below.
+  run("claude", ["plugin", "validate", "--strict", destDir], market);
+
   const destManifest = join(destDir, ".claude-plugin", "plugin.json");
   const shipped = readJson(destManifest);
   if (!spec.keepVersion) delete shipped.version;
   writeJson(destManifest, shipped);
   writeFileSync(join(destDir, ".vendored-from"), `v${manifest.version} ${String(sha).slice(0, 7)}\n`);
-
-  run("claude", ["plugin", "validate", "--strict", destDir], market);
 
   const mpFile = join(market, ".claude-plugin", "marketplace.json");
   const mp = readJson(mpFile);
