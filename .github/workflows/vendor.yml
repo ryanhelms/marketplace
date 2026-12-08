@@ -91,10 +91,15 @@ jobs:
       - name: Install
         if: steps.plan.outputs.action == 'vendor' && steps.open.outputs.exists != 'true'
         working-directory: _source
+        env:
+          # Through the environment, so the caller's command reaches sh as written:
+          # pasted into the script, the outer shell would expand its $variables first.
+          PREBUILD: ${{ inputs.prebuild }}
+          CLAUDE_CODE_VERSION: ${{ inputs.claude-code-version }}
         run: |
           if [ -f package-lock.json ]; then npm ci; fi
-          if [ -n "${{ inputs.prebuild }}" ]; then sh -c "${{ inputs.prebuild }}"; fi
-          npm install -g "@anthropic-ai/claude-code@${{ inputs.claude-code-version }}"
+          if [ -n "$PREBUILD" ]; then sh -c "$PREBUILD"; fi
+          npm install -g "@anthropic-ai/claude-code@$CLAUDE_CODE_VERSION"
       - name: Vendor and open a pull request
         if: steps.plan.outputs.action == 'vendor' && steps.open.outputs.exists != 'true'
         env:
