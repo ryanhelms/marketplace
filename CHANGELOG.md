@@ -7,6 +7,8 @@ All notable changes to this project are documented here. Versions follow
 
 ## [Unreleased]
 
+- **agent-bus:** a record finds its ticket in the machine line's `key=` first, then the thread, the whole subject and the subject's first word; `send` says which one it used. Before, a subject such as `PROJ-1 evidence` with a thread that is not a key left the record without a ticket.
+
 - **agent-bus:** the machine line. `send --key --state [--pr --head --asof --re --jira --turn]` puts `<sender>: <MARKER> key= pr= head= state=` first in the body, checked before anything is sent; `inbox --json` adds the parsed `line` and `watch` appends its fields. States add `running` (a host run in progress). The parser tolerates prose after the pairs and unknown keys.
 
 ## [0.16.0] - 2026-12-07
