@@ -4,7 +4,7 @@ A public Claude Code plugin marketplace.
 
 ## Plugins
 
-- **agent-bus**: a local message bus for agents (envelope, adapters, rooms, router, ticket-record queue, watcher). Maintained in this repository under `plugins/agent-bus`.
+- **agent-bus**: a local message bus for agents (envelope, adapters, rooms, router, ticket-record queue, watcher). Source: [ryanhelms/agent-bus](https://github.com/ryanhelms/agent-bus). Tested in its own CI and vendored here, keeping its version because its MCP launcher pins it.
 - **harness-router**: a local Go LLM routing gateway for coding harnesses, with protocol adapters, a live observability dashboard and a setup and calibration skill. Its source and release tools live in [plugins/harness-router](plugins/harness-router/README.md).
 - **mcp-app-developer**: build MCP Apps, with ten skills and a knowledge bundle on the MCP Apps extension, ext-apps, AG-UI and CopilotKit. Built in CI and vendored here.
 - **modsmith**: build Claude Code mods. Source: [ryanhelms/modsmith](https://github.com/ryanhelms/modsmith). Built in CI and vendored here.
