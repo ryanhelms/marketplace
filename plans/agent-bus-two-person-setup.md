@@ -4,74 +4,96 @@
 
 Two people, each on their own machine, share one message bus and one signed protocol. Either person's sessions can message the other's. Everyone runs the same published rules, and the publisher can show who has loaded them.
 
-## What must be true when this works
+## Decisions (2026-12-08)
 
-- Both people's sessions send and receive messages through one NATS broker.
-- Both read the same protocol revision, and `protocol status --agents` shows each session as Loaded.
-- Only the publisher can change the protocol. A reader's attempt to publish is refused.
-- A message needing `ack` or `answer` under the published rules is refused when it lacks them.
-
-## Layout
-
-| Piece | Where it runs | Notes |
+| Decision | Choice | Effect |
 | --- | --- | --- |
-| NATS server with JetStream | One host both people can reach | TLS and one login per identity. The open loopback setup is for one developer only. |
-| Messaging authority (`agent-bus nats serve nats`) | Same host as the broker, kept running | One per namespace. |
-| Publisher (protocol signing key) | The owner's machine | Keeps the signing key. Uses a `protocol.publishers` entry. |
-| Reader | The other person's machine | Holds only the public key. |
-| Protocol registry | JetStream bucket `TEAM_PROTOCOL` | Alternative: a shared POSIX directory. Not recommended between two Macs, because it needs atomic hard links on a network mount. |
-| Identity directory | JetStream bucket `AGENT_BUS_IDENTITIES` | Holds which session owns which address. |
-| Mailbox | JetStream bucket per person | Created with `agent-bus nats provision-mailbox --agent NAME`. |
+| Broker host | Docker on a homelab host, reached over the tailnet | No public port. Nick must join the tailnet. The host must stay up. |
+| Publisher | Ryan only | One signing key, on Ryan's machine. Nick holds only the public key. |
+| Source of truth | The registry (JetStream, or whichever store is configured). Confluence is a backup. | Rules change by publishing. Confluence mirrors the active revision and no longer governs it. This replaces the BP-109 standing rule that the Confluence tree wins. |
+| Nick's machine | Not confirmed. Assumed macOS. | Linux is the same with different paths. Windows needs different key-file steps and has had less testing. |
 
-## Decisions needed before phase 2
+What "registry is the source" changes:
 
-| Decision | Options | Effect |
+- A page edit no longer changes any behavior. A signed publish does.
+- The signing key becomes the control point for the rules. Protect it and back it up.
+- History and rollback live in the registry, so the broker's storage needs backups. A Confluence copy holds only the active revision.
+- `protocol compile` becomes an import tool, used once to seed the registry from the existing page.
+
+## Phase 1: rehearse on one machine (done)
+
+Both people ran as two profiles against a local `nats-server`. The full suite passes with the real broker (662 pass, 0 fail, 0 skipped). That covers the store contract, a restricted reader login, the signed protocol over JetStream, and a compiled page whose rules bind the reader.
+
+## Phase 2: two machines
+
+### A. Code work in this repo
+
+| # | Change | Why |
 | --- | --- | --- |
-| Broker host | A homelab server, a cloud VM, or the owner's machine | Must stay up. Both people must reach it over a VPN or a public TLS address. |
-| Who publishes | The owner only, or both | A second publisher needs the signing key or a second key setup. |
-| Source of truth (BP-109) | Confluence stays the source and the registry holds a published copy, or the registry becomes the source | Decide before the first publish. Confluence is the standing rule today. |
-| Nick's machine | macOS, Linux or Windows | The shared-directory option needs POSIX hard links. NATS has no such limit. |
+| 1 | `protocol export`, the inverse of `compile`. It prints the active revision as page markdown: a header with revision, sequence and digest, then the instructions, then the rules block. A round-trip test shows `compile(export(bundle))` gives the same bundle. | Makes the Confluence backup mechanical, and lets the backup be restored. |
+| 2 | Broker grants for every role, tested on a real broker with restricted logins: authority, publisher, reader, and the identity directory and mailbox buckets. Extend the existing permission test. | Only the protocol-bucket grants are proven. The rest come from `NATS.md` and are untested. |
+| 3 | A broker config template and a Docker Compose file for the homelab host, with TLS and the logins from item 2. Placed in the repo with no secrets. | One reviewed starting point instead of hand-written config. |
+| 4 | Reword the docs and code comments that call Confluence "the source". It becomes "import" and "backup". | Matches the decision. |
 
-## Phase 1: rehearse on one machine (no network, no credentials)
+### B. Homelab host (operator steps)
 
-Run both people as two profiles on this Mac against a local `nats-server -js -a 127.0.0.1`. Use two `AGENT_BUS_CONFIG` files with agent IDs `ryan` and `nick` and separate home directories.
+1. Run the broker container with JetStream on a persistent volume, bound to the tailnet address. Use TLS from a private CA, and give each client the CA file (`tls.ca_file`).
+2. Create four logins: `ops` (provisioning only), `authority`, `ryan`, `nick`. Hand each person their login through a password manager, never through chat or a bus message.
+3. Run the messaging authority (`agent-bus nats serve nats`) as a managed service on the same host. It needs Node.js 22 or later, the 0.5.0 plugin, and its own config with both people as registry agents.
+4. With the `ops` login, provision the buckets once: the protocol registry, the identity directory, and one mailbox per person (`agent-bus nats provision-mailbox --agent NAME`). Then set `provision: false` in every client.
+5. Back up the JetStream volume on a schedule. Test one restore.
 
-1. Start the broker and `agent-bus nats serve nats` with the NATS adapter and a NATS mailbox.
-2. Send a message from `ryan` to `nick` and read it with `inbox`.
-3. Create a private room, invite, join, send, leave, archive. Check an outsider cannot see it.
-4. Add the NATS protocol registry and identity directory to both configs.
-5. As the publisher, run `protocol init`. Copy the public key to the second profile.
-6. Compile the real Confluence page into a bundle, then `protocol validate` and `protocol publish`.
-7. Check both profiles show the new revision. Check `protocol status --agents` lists both as Loaded.
-8. Try `protocol publish` from the reader profile. It must fail.
+### C. Each person's machine
 
-**Done when** all eight steps pass and the plugin's own NATS test suite and the store contract suite pass against the real server. Fix anything that fails before phase 2.
+1. Update to agent-bus 0.5.0 and run `/reload-plugins`.
+2. Add the trusted user config: broker URLs over TLS, the CA file, the login's environment variable names, the namespace, the mailbox bucket, the identity directory and the protocol registry. Project config files cannot set these.
+3. Run `agent-bus identity status --json` and read the device fingerprint on your own screen.
+4. Exchange fingerprints by a trusted route. Add each person's fingerprint to `registry.agents.<name>.identity_devices` in both configs and the authority's config. Add only a fingerprint you saw on the other person's own screen.
+5. Ryan: run `protocol init`. Send the public key to Nick by a trusted route, and set `protocol.public_key_file` on Nick's machine. Store the signing key privately and keep an offline copy.
 
-## Phase 2: move to two machines
+### D. Seed and verify
 
-1. Put the broker on the chosen host. Enable TLS and create separate logins for the authority, `ryan` and `nick`. Grant each the publish and subscribe subjects in the table in `plugins/agent-bus/NATS.md`, and nothing wider.
-2. Provision the buckets once with an administrator login: the mailboxes, `TEAM_PROTOCOL` and `AGENT_BUS_IDENTITIES`. After that, set `provision: false` in every client.
-3. Install the 0.5.0 plugin on both machines (after PR 23 merges).
-4. On each machine, set the trusted user config: broker URLs, `creds_file_env` or `token_env`, the namespace, the mailbox bucket, the identity directory and the protocol registry.
-5. On each machine, run `agent-bus identity status --json`. Add each device fingerprint to `registry.agents.<name>.identity_devices` in both people's configs.
-6. On the publisher's machine, run `protocol init`. Send the public key to the other person by a trusted route, not by bus message, and set `protocol.public_key_file` on their machine.
-7. Repeat the phase 1 checks (2, 3, 7 and 8) across the two machines.
+1. Seed the registry once: compile the Coordination page and publish it. The bundle records the page it was imported from.
+2. Across the two machines, check that:
+   - a message goes both ways;
+   - a private room works end to end and an outsider cannot see it;
+   - both sessions show as Loaded in `protocol status --agents`;
+   - Nick's attempt to publish is refused;
+   - a `HANDOFF` without the required fields is refused;
+   - the bus survives a broker restart, and Nick catches up after being offline.
 
-## Phase 3: put the real protocol in
+### E. Confluence backup
 
-1. Add an "Agent Bus rules" block to the Coordination protocol page. Start with the markers that already have clear rules, such as `HANDOFF` needing `ack`.
-2. In a session with the Atlassian connector, read the page, run `protocol_compile`, then `protocol_validate`.
-3. Publish with the active revision as `--expected`. Check adoption with `protocol status --agents`.
-4. Note the page version in the Confluence change log, so the published copy and the page can be compared.
+1. After each publish, a session with the Atlassian connector runs `protocol export` and writes the result to a backup page. The page header says it is a copy and names the revision.
+2. Mark the existing pages as superseded for rules: close the open question in the Messaging layer page (section 10), update the root page's precedence text, and add change-log entries with a BP ticket.
+3. Edit those pages only with Ryan's go-ahead.
+
+## Order and gates
+
+| Step | Done when |
+| --- | --- |
+| A1, A2 | Tests pass with a real broker, including every role's grants. |
+| A3, B | The broker and authority run on the homelab host, and a test login can reach them from the tailnet with TLS. |
+| C | Both machines show `agent-bus status --json` connected, each with a distinct session address. |
+| D | All six cross-machine checks pass. |
+| E | The backup page matches the active revision, and `compile` of that page reproduces the bundle. |
+
+## What I need from you
+
+- The homelab host to use, and how I should reach it (an SSH name, or you run the commands).
+- Confirmation that Nick is on, or can join, your tailnet.
+- Nick's operating system.
+- Which BP ticket records the change of source of truth.
 
 ## Risks
 
-- **Untested for real.** The NATS store has only run against an in-process fake. Phase 1 is the first real run.
-- **Broker permissions.** The permission table in `NATS.md` is documented but I haven't run a server with those grants. A wrong grant shows up as a hang or a refusal.
-- **Shared fingerprints.** A device fingerprint added to the config grants that device the person's permissions. Add only fingerprints you checked on the other person's own screen.
-- **A signing key on one laptop.** If it is lost, no one can publish until a new key is distributed. Back it up privately.
-- **Quiet protocol drift.** A Confluence edit changes nothing on the bus until someone compiles and publishes again.
+- **Grants beyond the protocol bucket are unproven.** A wrong grant shows as a "Permissions Violation" or a hang. A2 comes first for that reason.
+- **One signing key.** If it is lost, nobody can publish until a new key is distributed. Back it up before the first publish.
+- **Single broker.** If the homelab host is down, so is the bus. The mailbox keeps each person's own state, but messaging stops.
+- **Shared fingerprints.** A fingerprint in the config grants that device the person's permissions.
+- **Version skew.** Both people and the authority should run 0.5.0 before the first publish. Upgrade authorities before activating a new protocol.
+- **Docs claim the old rule.** Until E2 is done, the Confluence pages still say the tree is the source of truth. Anyone reading them gets the old rule.
 
 ## Not in scope
 
-Slack, Teams, enrollment of further agents, and moving existing mailboxes.
+Slack, Teams, enrolling further agents, a second broker or clustering, and moving existing mailboxes.

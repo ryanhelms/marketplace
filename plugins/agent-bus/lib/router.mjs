@@ -7,6 +7,7 @@ import { formatLine, parseLine } from './machine-line.mjs';
 import { scanFields } from './secrets.mjs';
 import { localDay, nextOpen, withinHours } from './hours.mjs';
 import { asArray, globMatch } from './util.mjs';
+import { effectiveRoutes } from './routes.mjs';
 
 const RECEIPT_MAX_PER_CALL = 5;
 const RECEIPT_MAX_AGE_MS = 10 * 60_000;
@@ -102,6 +103,19 @@ export class Router {
   _mayCreate() { return this._listed(this.config.rooms.create_by); }
   _isAdmin() { return this._listed(this.config.rooms.admins) && asArray(this.config.rooms.admins).length > 0; }
 
+  /**
+   * The adapters to send and read on right now: the signed protocol's routes when it names any this machine
+   * has configured, otherwise the local config's. A registry that cannot be read keeps the last answer.
+   */
+  async routeState() {
+    let wanted = this._bundleRoutes;
+    if (this.protocol?.routes) {
+      try { wanted = this._bundleRoutes = await this.protocol.routes(); } catch { /* keep the last known routes */ }
+    }
+    return effectiveRoutes(this.config, wanted ?? null);
+  }
+  async activeRoutes() { return (await this.routeState()).routes; }
+
   // ---------- outbound ----------
   async _activeAdapters(names, env, reasons) {
     const out = [];
@@ -159,7 +173,15 @@ export class Router {
     }
     const manualAck=marker==='ACK' && reply_to && opts.submission_id==='ack-'+createHash('sha256').update(reply_to).digest('hex');
     const ackFields=manualAck && this.identity ? await this.identity.ackEnvelopeFields(reply_to) : {};
-    let env = createEnvelope({ ...ackFields, from: self, to, room, marker, subject, body, thread: opts.thread, refs, reply_to, needs, ttl, via, v: ackFields.v ?? this.version, protocol_fields: opts.protocol_fields }, { markers: this.protocol ? undefined : this.config.markers, now: this.now });
+    // A reply stays in the conversation of the message it answers, unless the sender names another.
+    let thread = opts.thread, orphan = false;
+    if (thread === undefined && reply_to && !internal) {
+      const parent = await this._messageById(reply_to);
+      if (parent) thread = parent.thread;
+      else orphan = parent === null;
+    }
+    thread ??= defaultThread(subject ?? '', { keyPattern: this.config.record?.ticket_pattern });
+    let env = createEnvelope({ ...ackFields, from: self, to, room, marker, subject, body, thread, refs, reply_to, needs, ttl, via, v: ackFields.v ?? this.version, protocol_fields: opts.protocol_fields }, { markers: this.protocol ? undefined : this.config.markers, now: this.now });
     if (!internal) this._checkAllowed(env, opts);
     const hits = scanFields({ subject: env.subject, body: env.body, refs: env.refs, protocol_fields: Object.values(env.protocol_fields ?? {}) });
     if (hits.length) {
@@ -178,9 +200,17 @@ export class Router {
     const agentsToNotify = env.room ? [] : this.resolveAgents(env.to);
 
     const result = { envelope: env, delivered: [], skipped: [], failed: [], missing: [], record: null, notices: [], auto_archived: [] };
-    const names = roomRec
-      ? Object.keys(roomRec.adapters).filter(name => roomRec.adapters[name].address && (!opts.adapters || opts.adapters.includes(name)))
-      : opts.adapters ?? this.config.routes;
+    if (orphan) result.notices.push(`reply_to ${reply_to} is not a message you received or sent; the message went out in thread ${env.thread}`);
+    let names;
+    if (roomRec) {
+      names = Object.keys(roomRec.adapters).filter(name => roomRec.adapters[name].address && (!opts.adapters || opts.adapters.includes(name)));
+      // After a switch, a room bound only to a route that is no longer active cannot carry the message.
+      const state = await this.routeState();
+      if (state.source === 'protocol' && !opts.adapters && !names.some(n => state.routes.includes(n))) {
+        throw new BusError('room_route_inactive', `room ${env.room} is on ${names.join(', ') || 'no adapter'}, but the active routes are ${state.routes.join(', ')}. Create the room again on the active route.`);
+      }
+      if (state.source === 'protocol' && !opts.adapters) names = names.filter(n => state.routes.includes(n));
+    } else names = opts.adapters ?? await this.activeRoutes();
     const active = await this._activeAdapters(names, env, result.skipped);
     if (active.length === 0) throw new BusError('no_adapter', `no adapter can carry this message (${result.skipped.map((s) => `${s.adapter}: ${s.reason}`).join(', ') || 'none configured'})`, result);
 
@@ -302,6 +332,20 @@ export class Router {
       targets = pending();
     }
     return entry.receipt;
+  }
+
+  /**
+   * The envelope with this id among the messages this agent received or sent.
+   * null: read everything and it is not there. undefined: the read failed, so nothing is known.
+   */
+  async _messageById(id) {
+    try {
+      const { messages } = await this.receive({ includeHandled: true, unhandled: true, dryRun: true });
+      const got = messages.find((m) => m.envelope.id === id);
+      if (got) return got.envelope;
+      const sent = (await this.state.outbox(this._needSelf()).list()).find((s) => s.envelope?.id === id);
+      return sent?.envelope ?? null;
+    } catch { return undefined; }
   }
 
   async retrySubmission(key) {
@@ -463,7 +507,7 @@ export class Router {
     const self = this._needSelf();
     if(this.identity)await this.identity.refresh({write:!dryRun});
     const messages = new Map(), rejected = [], errors = [], cache = new Map();
-    const adapters = await this._activeAdapters(this.config.routes, null, []);
+    const adapters = await this._activeAdapters(await this.activeRoutes(), null, []);
     let successful=0, firstError;
     for (const adapter of adapters) {
       const address = this.addressFor(self, adapter);
@@ -531,7 +575,7 @@ export class Router {
     for (const {envelope} of messages) await this.state.markHandled(self,envelope.id,'ack');
     // A single displayed message can have a delivery on every active adapter.
     const errors=[];
-    for (const adapter of await this._activeAdapters(this.config.routes,null,[])) {
+    for (const adapter of await this._activeAdapters(await this.activeRoutes(),null,[])) {
       const address=this.addressFor(self,adapter);
       if (!address) continue;
       const baseline=await this.state.floor(self,adapter.name);
@@ -652,7 +696,7 @@ export class Router {
     const self = this._needSelf();
     const skipped = [];
     const sent = new Map();
-    for (const adapter of await this._activeAdapters(this.config.routes, null, skipped)) {
+    for (const adapter of await this._activeAdapters(await this.activeRoutes(), null, skipped)) {
       const address = this.addressFor(self, adapter);
       if (!address) continue;
       for (const item of await adapter.history({ address, box: 'outbox', dryRun: true })) {
@@ -697,8 +741,9 @@ export class Router {
     return this._activeAdapters(Object.keys(room.adapters).filter(n => room.adapters[n].address), null, []);
   }
 
+  // Synchronous on purpose: it uses the routes last read by activeRoutes(), which every send, read and room command refreshes first.
   _roomAuthorities() {
-    const names = this.config.rooms.adapters ?? this.config.routes;
+    const names = this.config.rooms.adapters ?? effectiveRoutes(this.config, this._bundleRoutes ?? null).routes;
     return names.map(name => this.adapters.get(name)).filter(a => a?.capabilities().private_room_visibility === 'members');
   }
 
@@ -726,6 +771,7 @@ export class Router {
     const cached = await this.state.getRoom(name);
     const live = new Map();
     if (this.self && this._mayJoin(this.self, name)) {
+      await this.activeRoutes();
       for (const adapter of await this._activeAdapters(this._roomAuthorities().map(a => a.name), null, [])) {
         const room = await adapter.visibleRoom(name);
         if (room) live.set(adapter.name, room);
@@ -738,6 +784,7 @@ export class Router {
     const cached = new Map((await this.state.listRooms()).map(r => [r.name, r]));
     const remote = new Map();
     if (this.self) {
+      await this.activeRoutes();
       for (const adapter of await this._activeAdapters(this._roomAuthorities().map(a => a.name), null, [])) {
         for (const room of await adapter.listRooms()) {
           if (!this._mayJoin(this.self,room.name)) continue;
@@ -785,7 +832,7 @@ export class Router {
     const roomName = this._roomName(name, subject);
     const existing = await this._visibleRoom(roomName);
     if (!existing && await this.state.getRoom(roomName)) throw new BusError('name_unavailable','room name is unavailable');
-    const wanted = this.config.rooms.adapters ?? this.config.routes;
+    const wanted = this.config.rooms.adapters ?? await this.activeRoutes();
     if (existing && (existing.state !== 'open' || wanted.every(n => existing.adapters[n]?.address))) return {room:existing,created:false,adapters:existing.adapters,skipped:[]};
     if (existing && existing.owner !== self && !this._isAdmin()) throw new BusError('forbidden','only the room owner or an admin can repair its bindings');
     const open = (await this.listRooms({ state: 'open' })).length;
@@ -879,7 +926,7 @@ export class Router {
 
   async syncRooms(name) {
     const self=this._needSelf(), merged=[], errors=[];
-    for (const adapter of await this._activeAdapters(this.config.rooms.adapters ?? this.config.routes,null,[])) {
+    for (const adapter of await this._activeAdapters(this.config.rooms.adapters ?? await this.activeRoutes(),null,[])) {
       if (!adapter.capabilities().rooms) continue;
       try {
         for (const room of await adapter.listRooms()) {

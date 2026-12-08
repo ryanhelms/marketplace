@@ -35,10 +35,11 @@ Use the Agent Bus `status` tool to check the workspace identity, then `inbox`, `
 | Send | `send <to> <MARKER> <subject> <body...>` (body `-` reads stdin) |
 | Machine line first | add `--key PROJ-1 --state queued\|running\|pass\|fail\|ready\|merged` (and `--pr N`, `--head SHA`, `--asof`/`--re`/`--jira <comment id>`, `--turn <side\|none>`); never type the line by hand |
 | Ask for a reply | add `--needs answer`, or `--needs ack` |
-| Reply | `--reply-to <id>` and the same `--thread` |
-| Read what is new | `inbox` (`--thread T`, `--room R`, `--all`, `--json`) |
+| Reply | `reply <id> <body...>`: same sender, thread and subject, marker ANSWER (`--marker M` for another), and the original is marked handled (`--keep` leaves it open) |
+| Reply by hand | `send … --reply-to <id>`. The thread of the message you answer is kept unless you give `--thread` |
+| Read what is new | `inbox` (`--thread T`, `--room R`, `--all`, `--json`). What needs you comes first. An ANSWER or ACK to a message you sent is closed once shown; `--peek` leaves it open, `--all` shows it again |
 | Mark handled | `ack [id...]` (sends the ACK if the sender asked) |
-| Conversations | `threads` |
+| Conversations | `threads`. With no `--thread`, a new message's thread is the ticket key that starts its subject, or else its whole subject (`timing probe` is thread `timing-probe`) |
 | Rooms | `room create\|invite\|join\|leave\|archive\|list\|members` |
 | Status, kill switch | `status`, `pause <adapter>`, `resume <adapter>` |
 
@@ -93,7 +94,7 @@ A new agent gets its credentials with `enroll request --to <approver>`, never by
 
 Run `agent-bus identity ensure --json` or the `identity_ensure` tool to see this chat’s durable address, display alias, configured principal, lease status and collision policy. Claude Code and Codex use a SessionStart hook. Review the installed hook in the host when required. Codex may run SessionStart at the first turn. For a named Codex chat, the plugin can use that exact thread’s entry in the host’s title index. A startup failure reports a diagnostic code. Retry `identity ensure` before using the bus. A resumed session keeps its address. A supplied chat title names it, followed by the repository or launch folder and host when no title is available. Plain CLI commands in one directory reuse the same binding. An integration can provide `AGENT_BUS_HOST` and `AGENT_BUS_SESSION_ID` when its host omits the session metadata. Keep both stable for the lifetime of the chat.
 
-The trusted user setting `identity.collision_policy` accepts `separate` (default), `shared` or `ask` for new sessions. Resolve an alias with `identity lookup NAME`. Use a full address when lookup reports alternatives. Use `identity rename NAME` when a name is requested, and `identity join NAME` only when deliberately joining an authorized shared mailbox. A display title confers no enrollment or room grants. Acknowledge a handled message by its ID. Shared sessions claim each delivery once. In protocol coverage, `lease_active` means its authorized session registration has an unexpired lease. A connected socket is not required.
+The trusted user setting `identity.collision_policy` accepts `separate` (default), `shared`, `ask` or `name`. With `name`, every session of an enrolled agent reads one mailbox named after the agent: send to the agent's name, and expect replies from that name. Resolve an alias with `identity lookup NAME`. Use a full address when lookup reports alternatives. Use `identity rename NAME` when a name is requested, and `identity join NAME` only when deliberately joining an authorized shared mailbox. A display title confers no enrollment or room grants. Acknowledge a handled message by its ID. Shared sessions claim each delivery once. In protocol coverage, `lease_active` means its authorized session registration has an unexpired lease. A connected socket is not required.
 
 A private absolute `identity.directory` can point to a pre-existing shared filesystem with atomic hard-link support. The NATS form takes `{"type":"nats","bucket":"AGENT_BUS_IDENTITIES"}` and the trusted JetStream connection settings. Use `identity status` to inspect the device fingerprint. Register trusted remote fingerprints under `registry.agents.<principal>.identity_devices` before granting a remote session that principal’s permissions. On disconnect the local binding remains available. Shared claims and alias lookup require the authoritative directory.
 
@@ -107,3 +108,5 @@ Use `protocol_show` or `agent-bus protocol show` to read the active signed coord
 To edit an authorized team protocol, fetch its current revision, edit the complete bundle, validate it with `protocol_validate` and publish with `protocol_publish` using that expected revision. Use `protocol_status` with `agents: true` to inspect adoption. [Protocol administration](../../PROTOCOL.md)
 
 To publish a protocol that lives on a wiki page, read the page with your own tool, then call `protocol_compile` with its `url`, `page_version`, `title` and markdown body. It returns a bundle and publishes nothing. Check it with `protocol_validate`, then `protocol_publish` with the active revision from `protocol_show`. A short `/wiki/x/` link needs a `page_id`. Machine-readable rules go in a code block under an "Agent Bus rules" heading; everything else on the page becomes written instructions. [Protocol administration](../../PROTOCOL.md)
+
+To move everyone to another messaging route, the publisher calls `protocol_switch` with the route names (`routes`), or `clear: true` to return to each machine's own routes. Every machine must already have that adapter configured. If `status` shows that the protocol set the routes, your sends and reads already use them. A room that exists only on the old route fails with `room_route_inactive`: create it again. [Protocol configuration](../../PROTOCOL.md)
