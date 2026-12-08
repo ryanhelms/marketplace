@@ -1,0 +1,119 @@
+# Reusable: vendor one plugin from the calling repo into this marketplace.
+#
+# A plugin repo calls it on push to main:
+#
+#   jobs:
+#     vendor:
+#       uses: ryanhelms/marketplace/.github/workflows/vendor.yml@main
+#       with:
+#         plugin-path: .            # folder holding .claude-plugin/ and vendor.json
+#       secrets:
+#         marketplace-token: ${{ secrets.MARKETPLACE_TOKEN }}
+#
+# It builds and tests the plugin in the caller's CI, copies its vendor.json
+# output into plugins/<name>/ here, and opens a pull request titled
+# "<feat|fix>: deploy <name> <version>". It does nothing when .vendored-from
+# already names that version. Releases stay with scripts/bump.mjs, which runs
+# after the pull request merges (release.yml).
+#
+# The caller needs `permissions: contents: read, packages: read` (packages for
+# private @ryanhelms dependencies). MARKETPLACE_TOKEN needs contents and pull
+# requests write on this repo; without it the job warns and does nothing.
+name: vendor
+
+on:
+  workflow_call:
+    inputs:
+      plugin-path:
+        description: Folder in the calling repo that holds .claude-plugin/ and vendor.json
+        type: string
+        default: .
+      prebuild:
+        description: Shell command run at the caller's root after npm ci, before the plugin build
+        type: string
+        default: ""
+      marketplace:
+        description: Marketplace repo to vendor into
+        type: string
+        default: ryanhelms/marketplace
+      node-version:
+        type: string
+        default: "24"
+      claude-code-version:
+        description: Claude Code version that strict-validates the vendored copy
+        type: string
+        default: "2.1.339"
+    secrets:
+      marketplace-token:
+        required: false
+
+jobs:
+  vendor:
+    runs-on: ubuntu-latest
+    env:
+      NODE_AUTH_TOKEN: ${{ github.token }}
+      MARKETPLACE_TOKEN: ${{ secrets.marketplace-token }}
+    steps:
+      - name: Need a marketplace token
+        if: env.MARKETPLACE_TOKEN == ''
+        run: echo "::warning::marketplace-token is not set; nothing is vendored. Set MARKETPLACE_TOKEN with contents and pull-requests write on ${{ inputs.marketplace }}."
+      - uses: actions/checkout@v7
+        if: env.MARKETPLACE_TOKEN != ''
+        with:
+          path: _source
+      - uses: actions/checkout@v7
+        if: env.MARKETPLACE_TOKEN != ''
+        with:
+          repository: ${{ inputs.marketplace }}
+          token: ${{ secrets.marketplace-token }}
+          path: _marketplace
+          fetch-depth: 0
+      - uses: actions/setup-node@v7
+        if: env.MARKETPLACE_TOKEN != ''
+        with:
+          node-version: ${{ inputs.node-version }}
+      - name: Plan
+        id: plan
+        if: env.MARKETPLACE_TOKEN != ''
+        run: node _marketplace/scripts/vendor.mjs plan --source "_source/${{ inputs.plugin-path }}" --marketplace _marketplace | tee -a "$GITHUB_OUTPUT"
+      - name: Pull request already open
+        id: open
+        if: steps.plan.outputs.action == 'vendor'
+        env:
+          GH_TOKEN: ${{ secrets.marketplace-token }}
+        run: |
+          branch="vendor/${{ steps.plan.outputs.name }}-${{ steps.plan.outputs.version }}"
+          echo "branch=$branch" >> "$GITHUB_OUTPUT"
+          if git -C _marketplace ls-remote --exit-code --heads origin "$branch" >/dev/null; then
+            echo "$branch already exists; nothing to do."
+            echo "exists=true" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Install
+        if: steps.plan.outputs.action == 'vendor' && steps.open.outputs.exists != 'true'
+        working-directory: _source
+        run: |
+          if [ -f package-lock.json ]; then npm ci; fi
+          if [ -n "${{ inputs.prebuild }}" ]; then sh -c "${{ inputs.prebuild }}"; fi
+          npm install -g "@anthropic-ai/claude-code@${{ inputs.claude-code-version }}"
+      - name: Vendor and open a pull request
+        if: steps.plan.outputs.action == 'vendor' && steps.open.outputs.exists != 'true'
+        env:
+          GH_TOKEN: ${{ secrets.marketplace-token }}
+          NAME: ${{ steps.plan.outputs.name }}
+          VERSION: ${{ steps.plan.outputs.version }}
+          PREVIOUS: ${{ steps.plan.outputs.previous }}
+          TYPE: ${{ steps.plan.outputs.type }}
+          BRANCH: ${{ steps.open.outputs.branch }}
+        run: |
+          cd _marketplace
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git checkout -q -b "$BRANCH"
+          node scripts/vendor.mjs vendor --source "../_source/${{ inputs.plugin-path }}" --marketplace . --sha "$GITHUB_SHA"
+          git add -A
+          title="$TYPE: deploy $NAME $VERSION"
+          from="${PREVIOUS:-nothing}"
+          body="Vendors $NAME $VERSION (was $from) from $GITHUB_REPOSITORY@${GITHUB_SHA::7}, built, tested and strict-validated by $GITHUB_REPOSITORY CI ($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID)."
+          git commit -q -m "$title" -m "$body"
+          git push -q origin "$BRANCH"
+          gh pr create --repo "${{ inputs.marketplace }}" --head "$BRANCH" --title "$title" --body "$body"

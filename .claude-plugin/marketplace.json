@@ -4,25 +4,10 @@
     "name": "ryanhelms"
   },
   "metadata": {
-    "description": "Private lab plugins for network administration, secrets access, agent messaging, and local LLM routing.",
+    "description": "Public Claude Code plugins: agent messaging, local LLM routing, MCP App development and Claude Code mod development.",
     "version": "0.21.0"
   },
   "plugins": [
-    {
-      "name": "unifi",
-      "source": "./plugins/unifi",
-      "description": "UniFi Dream Machine Pro (UDM) MCP: full Network Integration API coverage plus legacy DHCP/port-forward tools. Reads open; writes gated."
-    },
-    {
-      "name": "firewalla",
-      "source": "./plugins/firewalla",
-      "description": "Firewalla MSP MCP: boxes, devices, rules, flows, alarms, target lists, statistics. Reads open; writes gated."
-    },
-    {
-      "name": "infra-cli",
-      "source": "./plugins/infra-cli",
-      "description": "infra-cli skill: read lab Infisical secrets on any machine and write the unifi/firewalla MCP env file. Names by default; values on request."
-    },
     {
       "name": "agent-bus",
       "source": "./plugins/agent-bus",

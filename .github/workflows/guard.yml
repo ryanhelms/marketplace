@@ -1,0 +1,34 @@
+# This marketplace is public. Private lab plugins live in
+# ryanhelms/marketplace-private; this check keeps them, and the lab's hosts,
+# from coming back here by mistake (for example from an old clone whose origin
+# still points at this repo).
+name: guard
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  public-only:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: No private plugins
+        run: |
+          for p in unifi firewalla infra-cli; do
+            if [ -e "plugins/$p" ]; then echo "::error::plugins/$p belongs in ryanhelms/marketplace-private"; bad=1; fi
+          done
+          exit ${bad:-0}
+      - name: No lab hosts or addresses
+        run: |
+          if git grep -nIE '842-massachusetts|bytedesk|192\.168\.[0-9]+\.[0-9]+|adaggroup\.com' -- . ':!.github/workflows/guard.yml'; then
+            echo "::error::lab details found; they belong in ryanhelms/marketplace-private"
+            exit 1
+          fi
+      - uses: gitleaks/gitleaks-action@v2
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
