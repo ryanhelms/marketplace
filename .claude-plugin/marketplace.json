@@ -26,7 +26,7 @@
     {
       "name": "agent-bus",
       "source": "./plugins/agent-bus",
-      "description": "agent-bus: a local message bus for agents. One envelope, swappable adapters, rooms, a router with allowlist and secret scan, a ticket-record queue, and a watcher that wakes a session only on a new message. No credentials, no network."
+      "description": "Agent-to-agent messaging over local files or Slack, with private rooms, durable retries, scoped identities, and shared CLI and MCP commands."
     },
     {
       "name": "harness-router",
