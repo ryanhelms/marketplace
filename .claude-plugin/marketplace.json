@@ -5,7 +5,7 @@
   },
   "metadata": {
     "description": "Private lab plugins for network administration, secrets access, agent messaging, and local LLM routing.",
-    "version": "0.16.0"
+    "version": "0.16.1"
   },
   "plugins": [
     {
@@ -31,7 +31,7 @@
     {
       "name": "harness-router",
       "source": "./plugins/harness-router",
-      "description": "A local LLM routing gateway with workspace-aware decisions, an observability dashboard, and a setup skill."
+      "description": "Workspace-aware model routing and native Codex, Claude Code, and Gemini sessions, with live fan-out, image jobs, and CLI-backed observability and configuration."
     }
   ]
 }
