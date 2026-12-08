@@ -1,0 +1,20 @@
+{
+  "name": "mcp-app-developer",
+  "version": "0.1.0",
+  "description": "Build MCP Apps: ten skills for designing, building, hosting, testing, reviewing and maintaining MCP Apps, grounded in a knowledge bundle on the MCP Apps extension, ext-apps, AG-UI and CopilotKit in OKF 0.2 (89 concepts). Its MCP server reads the bundle, lints a view, and writes new concepts and sources to a local overlay or a checkout of this repository, never to the installed plugin. Its read tools answer with their own MCP App views in a host that renders them, and with the same text everywhere else.",
+  "author": {
+    "name": "Ryan Helms",
+    "email": "ryan@helms.ai"
+  },
+  "repository": "https://github.com/ryanhelms/marketplace-source",
+  "license": "MIT",
+  "keywords": [
+    "mcp",
+    "mcp-apps",
+    "ext-apps",
+    "okf",
+    "knowledge",
+    "documentation"
+  ],
+  "homepage": "https://github.com/ryanhelms/marketplace"
+}

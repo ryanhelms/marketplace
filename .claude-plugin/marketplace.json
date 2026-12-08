@@ -5,7 +5,7 @@
   },
   "metadata": {
     "description": "Private lab plugins for network administration, secrets access, agent messaging, and local LLM routing.",
-    "version": "0.19.0"
+    "version": "0.20.0"
   },
   "plugins": [
     {
@@ -32,6 +32,11 @@
       "name": "harness-router",
       "source": "./plugins/harness-router",
       "description": "Workspace-aware model routing and native Codex, Claude Code, and Gemini sessions, with live fan-out, image jobs, and CLI-backed observability and configuration."
+    },
+    {
+      "name": "mcp-app-developer",
+      "source": "./plugins/mcp-app-developer",
+      "description": "Build MCP Apps: ten skills for designing, building, hosting, testing, reviewing and maintaining MCP Apps, grounded in a knowledge bundle on the MCP Apps extension, ext-apps, AG-UI and CopilotKit in OKF 0.2 (89 concepts). Its MCP server reads the bundle, lints a view, and writes new concepts and sources to a local overlay or a checkout of this repository, never to the installed plugin. Its read tools answer with their own MCP App views in a host that renders them, and with the same text everywhere else."
     }
   ]
 }
