@@ -7365,7 +7365,7 @@ var require_dist = __commonJS({
   }
 });
 
-// src/server/okf/rules.ts
+// ../../packages/okf/dist/okf/rules.js
 var rule = (basis, section, summary, severity = "error") => ({
   basis,
   severity,
@@ -7402,7 +7402,7 @@ var RULES = {
   "source-concept": rule("bundle", "plan", "Every cited source id has a sources/<id>.md concept.")
 };
 
-// src/server/okf/parse.ts
+// ../../packages/okf/dist/okf/parse.js
 var import_yaml = __toESM(require_dist(), 1);
 import { createHash } from "node:crypto";
 function kindOf(path) {
@@ -7472,7 +7472,7 @@ function parseFile(path, bytes) {
   return { ...base, hasFrontmatter: true, frontmatter: value, frontmatterError: null, body, bodyLine };
 }
 
-// src/server/okf/load.ts
+// ../../packages/okf/dist/okf/load.js
 import { createHash as createHash2 } from "node:crypto";
 import { readFile, readdir, stat } from "node:fs/promises";
 import { join } from "node:path";
@@ -7526,10 +7526,10 @@ function digestOf(entries) {
   return `sha256:${hash.digest("hex")}`;
 }
 
-// src/server/okf/check.ts
+// ../../packages/okf/dist/okf/check.js
 import { posix as posix2 } from "node:path";
 
-// src/server/okf/markdown.ts
+// ../../packages/okf/dist/okf/markdown.js
 import { posix } from "node:path";
 var blank = (s) => s.replace(/[^\n]/g, " ");
 var FENCE_OPEN = /^ {0,3}(`{3,}|~{3,})(.*)$/;
@@ -7641,7 +7641,7 @@ function resolveLink(from, raw) {
   return { kind: "inside", path: resolved === "." ? "" : resolved.replace(/\/+$/, "") };
 }
 
-// src/server/okf/check.ts
+// ../../packages/okf/dist/okf/check.js
 var isMapping = (v) => typeof v === "object" && v !== null && !Array.isArray(v);
 var isText = (v) => typeof v === "string" && v.trim().length > 0;
 var show = (v) => JSON.stringify(v) ?? String(v);
@@ -7950,7 +7950,7 @@ async function checkBundleAt(root, options = {}) {
   return checkBundle(await loadBundle(root), options);
 }
 
-// src/server/okf/format.ts
+// ../../packages/okf/dist/okf/format.js
 var plural = (n, word) => `${n} ${word}${n === 1 ? "" : "s"}`;
 function formatReport(report, options = {}) {
   const label = options.label ?? report.root;
@@ -7975,7 +7975,7 @@ function formatReport(report, options = {}) {
   return lines.join("\n");
 }
 
-// src/server/okf/concepts.ts
+// ../../packages/okf/dist/okf/concepts.js
 import { posix as posix3 } from "node:path";
 var isMapping2 = (v) => typeof v === "object" && v !== null && !Array.isArray(v);
 var text = (v) => typeof v === "string" ? v : typeof v === "number" || typeof v === "boolean" ? String(v) : null;
@@ -8056,7 +8056,7 @@ function folderDescriptions(bundle, into = /* @__PURE__ */ new Map()) {
   return into;
 }
 
-// src/server/okf/terms.ts
+// ../../packages/okf/dist/okf/terms.js
 var STOPWORDS = new Set(
   "a an and are as at be been but by can could did do does for from had has have how i if in into is it its me my no not of on or our so than that the their them then there these they this those to us was we were what when where which who why will with would you your also each only should any all one http https www com org md".split(" ")
 );
@@ -8080,7 +8080,7 @@ function normalizePhrase(text2) {
   return words(text2).filter((w) => w.length > 0).join(" ");
 }
 
-// src/server/okf/search.ts
+// ../../packages/okf/dist/okf/search.js
 var INDEX_FORMAT = "mcp-apps-kb-index/1";
 var WEIGHTS = { title: 10, id: 6, tags: 6, description: 4, headings: 3, body: 2 };
 var K1 = 1.2;
@@ -8189,7 +8189,7 @@ var SearchEngine = class {
   }
 };
 
-// src/server/okf/library.ts
+// ../../packages/okf/dist/okf/library.js
 import { stat as stat2 } from "node:fs/promises";
 import { posix as posix4 } from "node:path";
 function staleness(concept, now = /* @__PURE__ */ new Date()) {
@@ -8377,7 +8377,7 @@ async function buildIndexFile(root) {
   return serializeSearchIndex(buildSearchIndex(conceptsOf(bundle, "shipped"), bundle.digest));
 }
 
-// src/server/okf/index.ts
+// ../../packages/okf/dist/okf/index.js
 var OKF_VERSION = "0.2";
 export {
   BundleNotFoundError,
