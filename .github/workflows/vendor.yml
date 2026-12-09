@@ -8,7 +8,7 @@
 #       with:
 #         plugin-path: .            # folder holding .claude-plugin/ and vendor.json
 #       secrets:
-#         marketplace-token: ${{ secrets.MARKETPLACE_TOKEN }}
+#         app-private-key: ${{ secrets.APP_PRIVATE_KEY }}
 #
 # It builds and tests the plugin in the caller's CI, copies its vendor.json
 # output into plugins/<name>/ here, and opens a pull request titled
@@ -17,8 +17,12 @@
 # after the pull request merges (release.yml).
 #
 # The caller needs `permissions: contents: read, packages: read` (packages for
-# private @ryanhelms dependencies). MARKETPLACE_TOKEN needs contents and pull
-# requests write on this repo; without it the job warns and does nothing.
+# private @ryanhelms dependencies). It writes to this repo as the
+# marketplace-vendoring GitHub App (installed on this repo with contents and
+# pull-requests write): APP_PRIVATE_KEY is the app's private key, and each run
+# mints a one-hour token scoped to this repo. marketplace-token, a personal
+# access token, still works for a caller that has not moved to the app. With
+# neither, the job warns and does nothing.
 name: vendor
 
 on:
@@ -36,6 +40,10 @@ on:
         description: Marketplace repo to vendor into
         type: string
         default: ryanhelms/marketplace
+      app-client-id:
+        description: Client ID of the GitHub App that writes to the marketplace (public, not a secret)
+        type: string
+        default: Iv23li2Mun2CoUeFOX45
       node-version:
         type: string
         default: "24"
@@ -44,7 +52,11 @@ on:
         type: string
         default: "2.1.339"
     secrets:
+      app-private-key:
+        description: Private key of the marketplace-vendoring GitHub App
+        required: false
       marketplace-token:
+        description: Legacy personal access token; use app-private-key instead
         required: false
 
 jobs:
@@ -52,35 +64,46 @@ jobs:
     runs-on: ubuntu-latest
     env:
       NODE_AUTH_TOKEN: ${{ github.token }}
-      MARKETPLACE_TOKEN: ${{ secrets.marketplace-token }}
+      APP_KEY: ${{ secrets.app-private-key }}
+      HAS_CREDENTIAL: ${{ secrets.app-private-key != '' || secrets.marketplace-token != '' }}
     steps:
       - name: Need a marketplace token
-        if: env.MARKETPLACE_TOKEN == ''
-        run: echo "::warning::marketplace-token is not set; nothing is vendored. Set MARKETPLACE_TOKEN with contents and pull-requests write on ${{ inputs.marketplace }}."
+        if: env.HAS_CREDENTIAL != 'true'
+        run: echo "::warning::Neither app-private-key nor marketplace-token is set; nothing is vendored. Pass the marketplace-vendoring app's private key (the app needs contents and pull-requests write on ${{ inputs.marketplace }})."
+      - name: Mint a token for the marketplace from the GitHub App
+        id: app
+        if: env.APP_KEY != ''
+        uses: actions/create-github-app-token@v3
+        with:
+          client-id: ${{ inputs.app-client-id }}
+          private-key: ${{ secrets.app-private-key }}
+          repositories: ${{ inputs.marketplace }}
+          permission-contents: write
+          permission-pull-requests: write
       - uses: actions/checkout@v7
-        if: env.MARKETPLACE_TOKEN != ''
+        if: env.HAS_CREDENTIAL == 'true'
         with:
           path: _source
       - uses: actions/checkout@v7
-        if: env.MARKETPLACE_TOKEN != ''
+        if: env.HAS_CREDENTIAL == 'true'
         with:
           repository: ${{ inputs.marketplace }}
-          token: ${{ secrets.marketplace-token }}
+          token: ${{ steps.app.outputs.token || secrets.marketplace-token }}
           path: _marketplace
           fetch-depth: 0
       - uses: actions/setup-node@v7
-        if: env.MARKETPLACE_TOKEN != ''
+        if: env.HAS_CREDENTIAL == 'true'
         with:
           node-version: ${{ inputs.node-version }}
       - name: Plan
         id: plan
-        if: env.MARKETPLACE_TOKEN != ''
+        if: env.HAS_CREDENTIAL == 'true'
         run: node _marketplace/scripts/vendor.mjs plan --source "_source/${{ inputs.plugin-path }}" --marketplace _marketplace | tee -a "$GITHUB_OUTPUT"
       - name: Pull request already open
         id: open
         if: steps.plan.outputs.action == 'vendor'
         env:
-          GH_TOKEN: ${{ secrets.marketplace-token }}
+          GH_TOKEN: ${{ steps.app.outputs.token || secrets.marketplace-token }}
         run: |
           branch="vendor/${{ steps.plan.outputs.name }}-${{ steps.plan.outputs.version }}"
           echo "branch=$branch" >> "$GITHUB_OUTPUT"
@@ -103,7 +126,7 @@ jobs:
       - name: Vendor and open a pull request
         if: steps.plan.outputs.action == 'vendor' && steps.open.outputs.exists != 'true'
         env:
-          GH_TOKEN: ${{ secrets.marketplace-token }}
+          GH_TOKEN: ${{ steps.app.outputs.token || secrets.marketplace-token }}
           NAME: ${{ steps.plan.outputs.name }}
           VERSION: ${{ steps.plan.outputs.version }}
           PREVIOUS: ${{ steps.plan.outputs.previous }}
