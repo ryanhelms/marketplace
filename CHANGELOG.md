@@ -7,6 +7,21 @@ All notable changes to this project are documented here. Versions follow
 
 ## [Unreleased]
 
+## [1.1.0] - 2026-12-09
+
+### Added
+
+- deploy harness-router 0.2.0 (#7) (50982ed)
+  * feat: deploy harness-router 0.2.0
+
+  Replace the full Go source with the thin wrapper from
+  ryanhelms/harness-router v0.2.0. The wrapper downloads its binary from
+  that public release and checks it against the pinned SHA-256.
+
+  This also fixes current installs: the 0.1.2 wrapper's release URL points
+  at a harness-router-0.1.2 release that stayed in the private repository,
+  so its downloads return 404.
+
 ## [1.0.3] - 2026-12-08
 
 ### Fixed
