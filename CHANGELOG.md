@@ -7,6 +7,51 @@ All notable changes to this project are documented here. Versions follow
 
 ## [Unreleased]
 
+## [1.1.1] - 2026-12-09
+
+### Fixed
+
+- deploy mcp-app-developer 0.1.2 (#6) (ca0fade)
+  Vendors mcp-app-developer 0.1.2 (was 0.1.1) from ryanhelms/marketplace-source@f53b2d1, built, tested and strict-validated by ryanhelms/marketplace-source CI (https://github.com/ryanhelms/marketplace-source/actions/runs/48199230860).
+
+## [1.1.0] - 2026-12-09
+
+### Added
+
+- deploy harness-router 0.2.0 (#7) (50982ed)
+  * feat: deploy harness-router 0.2.0
+
+  Replace the full Go source with the thin wrapper from
+  ryanhelms/harness-router v0.2.0. The wrapper downloads its binary from
+  that public release and checks it against the pinned SHA-256.
+
+  This also fixes current installs: the 0.1.2 wrapper's release URL points
+  at a harness-router-0.1.2 release that stayed in the private repository,
+  so its downloads return 404.
+
+## [1.0.3] - 2026-12-08
+
+### Fixed
+
+- deploy mcp-app-developer 0.1.1 (#4) (9c4b282)
+  Vendors mcp-app-developer 0.1.1 (was 0.1.0) from ryanhelms/marketplace-source@d5131cf, built, tested and strict-validated by ryanhelms/marketplace-source CI (https://github.com/ryanhelms/marketplace-source/actions/runs/48188248149).
+
+## [1.0.2] - 2026-12-08
+
+### Fixed
+
+- **vendor:** validate before dropping the plugin's version (#3) (685f503)
+
+## [1.0.1] - 2026-12-08
+
+### Fixed
+
+- **ci:** pass the vendor prebuild command through the environment (#2) (346f30d)
+
+### Maintenance
+
+- run gitleaks from its release over the full history (b09c03f)
+
 ## [1.0.0] - 2026-12-08
 
 - This marketplace is now public. The lab plugins (unifi, firewalla, infra-cli) moved to a private marketplace. CI-built plugins (mcp-app-developer, modsmith) are vendored by the shared workflow `.github/workflows/vendor.yml`, which any plugin repo can call.

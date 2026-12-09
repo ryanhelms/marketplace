@@ -5,7 +5,7 @@
   },
   "metadata": {
     "description": "Public Claude Code plugins: agent messaging, local LLM routing, MCP App development and Claude Code mod development.",
-    "version": "1.0.0"
+    "version": "1.1.1"
   },
   "plugins": [
     {
@@ -16,7 +16,7 @@
     {
       "name": "harness-router",
       "source": "./plugins/harness-router",
-      "description": "Workspace-aware model routing and native Codex, Claude Code, and Gemini sessions, with live fan-out, image jobs, and CLI-backed observability and configuration."
+      "description": "Route models by workspace, supervise native coding sessions, and stream Claude Code, Codex, and Gemini fan-outs."
     },
     {
       "name": "mcp-app-developer",
