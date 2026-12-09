@@ -16,7 +16,7 @@
     {
       "name": "harness-router",
       "source": "./plugins/harness-router",
-      "description": "Workspace-aware model routing and native Codex, Claude Code, and Gemini sessions, with live fan-out, image jobs, and CLI-backed observability and configuration."
+      "description": "Route models by workspace, supervise native coding sessions, and stream Claude Code, Codex, and Gemini fan-outs."
     },
     {
       "name": "mcp-app-developer",
