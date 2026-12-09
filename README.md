@@ -44,10 +44,10 @@ A plugin repo builds and tests the plugin in its own CI, and this repo's shared 
        with:
          plugin-path: .
        secrets:
-         marketplace-token: ${{ secrets.MARKETPLACE_TOKEN }}
+         app-private-key: ${{ secrets.APP_PRIVATE_KEY }}
    ```
 
-3. Set the `MARKETPLACE_TOKEN` secret in the plugin repo: a fine-grained token with contents and pull-requests write on this repo.
+3. Set the `APP_PRIVATE_KEY` secret in the plugin repo to the private key of the `marketplace-vendoring` GitHub App. The app is installed on this repo only, with contents and pull-requests write. Each run mints a one-hour token scoped to this repo, so no personal access token is needed. A caller that still passes `marketplace-token` (a token with the same two permissions) keeps working.
 
 When the version in the plugin's `plugin.json` differs from the one in `plugins/<name>/.vendored-from`, the workflow builds, tests, strict-validates and opens a pull request titled `feat: deploy <name> <version>` (or `fix:` for a patch). It strips `version` from the vendored `plugin.json` and writes `.vendored-from` with the source version and commit. [scripts/vendor.mjs](scripts/vendor.mjs) does the work.
 
