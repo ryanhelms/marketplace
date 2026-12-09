@@ -27,6 +27,16 @@
       "name": "modsmith",
       "source": "./plugins/modsmith",
       "description": "Build Claude Code mods: rated knowledge of every mod API and community hack, live search of claudemod.com and GitHub, code reuse with attribution, and a Mod Studio pane."
+    },
+    {
+      "name": "harness-coordinator",
+      "source": "./plugins/harness-coordinator",
+      "description": "A live board of the agent sessions on this machine (Claude, Codex, Aider and others): who needs you, scopes and their coordinators, each session's terminal mirrored live, which you can type into, and briefs between sessions over agent-bus. It notifies you when a session needs you."
+    },
+    {
+      "name": "agentflow",
+      "source": "./plugins/agentflow",
+      "description": "Agentflow delivery loop: Jira-linked Conventional Commits, ticket context, flow-map previews, PRs, reviews and Confluence from Claude Code."
     }
   ]
 }

@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "agentflow": {
+      "command": "${CLAUDE_PLUGIN_ROOT}/scripts/launch",
+      "args": ["mcp", "--client", "claude"]
+    }
+  }
+}

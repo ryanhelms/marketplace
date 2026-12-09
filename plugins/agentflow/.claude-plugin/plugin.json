@@ -1,0 +1,16 @@
+{
+  "name": "agentflow",
+  "description": "Agentflow delivery loop: Jira-linked Conventional Commits, ticket context, flow-map previews, PRs, reviews and Confluence from Claude Code.",
+  "author": {
+    "name": "Ryan Helms"
+  },
+  "homepage": "https://github.com/ryanhelms/agentflow",
+  "repository": "https://github.com/ryanhelms/agentflow",
+  "license": "MIT",
+  "keywords": [
+    "jira",
+    "confluence",
+    "commits",
+    "workflow"
+  ]
+}
