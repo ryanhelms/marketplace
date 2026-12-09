@@ -19,8 +19,8 @@ metadata:
 Register one view on one server: the model tool, its `ui://` resource and its app-only tools.
 Registration comes from a published package, never from code copied between servers. Two paths
 work: the optional helper kit `@ryanhelms/mcp-kit` (https://github.com/ryanhelms/mcp-kit, a
-private package on GitHub Packages that needs `@ryanhelms:registry=https://npm.pkg.github.com`
-and a token with `read:packages`), or ext-apps' own server helpers. The server keeps only vendor-specific code.
+public package on GitHub Packages; GitHub Packages still needs `@ryanhelms:registry=https://npm.pkg.github.com`
+and a token with `read:packages` to install it), or ext-apps' own server helpers. The server keeps only vendor-specific code.
 
 ## Ground the work in the bundle first
 
