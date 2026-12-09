@@ -7,6 +7,13 @@ All notable changes to this project are documented here. Versions follow
 
 ## [Unreleased]
 
+## [1.1.1] - 2026-12-09
+
+### Fixed
+
+- deploy mcp-app-developer 0.1.2 (#6) (ca0fade)
+  Vendors mcp-app-developer 0.1.2 (was 0.1.1) from ryanhelms/marketplace-source@f53b2d1, built, tested and strict-validated by ryanhelms/marketplace-source CI (https://github.com/ryanhelms/marketplace-source/actions/runs/48199230860).
+
 ## [1.1.0] - 2026-12-09
 
 ### Added
