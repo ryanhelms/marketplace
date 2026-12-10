@@ -32,6 +32,11 @@
       "name": "harness-coordinator",
       "source": "./plugins/harness-coordinator",
       "description": "A live board of the agent sessions on this machine (Claude, Codex, Aider and others): who needs you, scopes and their coordinators, each session's terminal mirrored live, which you can type into, and briefs between sessions over agent-bus. It notifies you when a session needs you."
+    },
+    {
+      "name": "rulebook",
+      "source": "./plugins/rulebook",
+      "description": "Canonical cross-harness rules manager for Claude Code, OpenAI Codex, and Google Antigravity. Supports project (.rules/) and global (~/.config/rulebook/) installations, optional centralized rulebook hub repositories with pack subscriptions and auto-commit storage, zero-double-loading native projections, and bundled per-provider rules and plugin reference docs served via MCP."
     }
   ]
 }

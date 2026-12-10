@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "rulebook": {
+      "command": "node",
+      "args": ["${PLUGIN_ROOT}/scripts/rulebook.mjs", "mcp"]
+    }
+  }
+}

@@ -1,0 +1,471 @@
+// Cross-harness static auditor: validates budgets, drift, frontmatter, globs,
+// symlinks, and harness-specific hazards, linking every finding to bundled reference docs.
+
+import fs from 'node:fs';
+import path from 'node:path';
+import { parseFrontmatter } from './frontmatter.mjs';
+import {
+  GENERATED_PREFIX,
+  applySync,
+  planProjections,
+} from './compiler.mjs';
+import { pullHubRules } from './hub.mjs';
+import { RULES_DIR_NAME, toPosix } from './config.mjs';
+
+const VALID_ANTIGRAVITY_TRIGGERS = new Set(['always_on', 'model_decision', 'glob', 'manual']);
+
+function estimateTokens(bytes) {
+  return Math.ceil(bytes / 4);
+}
+
+function walkFiles(dir, { skipDirs = new Set(['.git', 'node_modules', '.rules']) } = {}, acc = []) {
+  if (!fs.existsSync(dir)) return acc;
+  let entries;
+  try {
+    entries = fs.readdirSync(dir, { withFileTypes: true });
+  } catch {
+    return acc;
+  }
+  for (const entry of entries) {
+    const full = path.join(dir, entry.name);
+    if (entry.isSymbolicLink()) {
+      acc.push({ full, isSymlink: true, name: entry.name });
+      continue;
+    }
+    if (entry.isDirectory()) {
+      if (skipDirs.has(entry.name)) continue;
+      walkFiles(full, { skipDirs }, acc);
+    } else if (entry.isFile()) {
+      acc.push({ full, isSymlink: false, name: entry.name });
+    }
+  }
+  return acc;
+}
+
+function checkSymlinkTarget(repoRoot, fullPath, relPath, harness, findings) {
+  let target;
+  try {
+    target = fs.realpathSync(fullPath);
+  } catch {
+    findings.push({
+      severity: 'error',
+      code: 'broken_symlink',
+      provider: harness,
+      file: relPath,
+      message: `Broken or circular symlink at ${relPath}`,
+      docUri:
+        harness === 'claude'
+          ? 'rulebook://docs/claude/imports-and-symlinks'
+          : 'rulebook://docs/antigravity/rules-discovery',
+    });
+    return;
+  }
+
+  const rootReal = fs.realpathSync(repoRoot);
+  const insideRepo = target === rootReal || target.startsWith(rootReal + path.sep);
+  if (harness === 'claude' && !insideRepo && relPath.startsWith('.claude/rules/')) {
+    const raw = fs.readFileSync(target, 'utf8');
+    const parsed = parseFrontmatter(raw);
+    if (parsed.data.paths) {
+      findings.push({
+        severity: 'error',
+        code: 'claude_external_symlink_paths_dropped',
+        provider: 'claude',
+        file: relPath,
+        message: `External symlink "${relPath}" has a "paths" field — Claude Code drops path-scoped rules symlinked from outside the working directory even after approval`,
+        docUri: 'rulebook://docs/claude/imports-and-symlinks',
+      });
+    } else {
+      findings.push({
+        severity: 'warning',
+        code: 'claude_external_symlink_approval',
+        provider: 'claude',
+        file: relPath,
+        message: `External symlink "${relPath}" requires interactive approval per project and is skipped in desktop Cowork sessions`,
+        docUri: 'rulebook://docs/claude/imports-and-symlinks',
+      });
+    }
+  }
+}
+
+/**
+ * Run a full deterministic cross-harness audit on `repoRoot`.
+ */
+export function auditRepo(repoRoot, { env = process.env } = {}) {
+  const root = path.resolve(repoRoot);
+  const findings = [];
+  const plan = planProjections(root);
+  const budgets = plan.config.budgets;
+
+  if (!plan.configExists) {
+    findings.push({
+      severity: 'error',
+      code: 'not_initialized',
+      provider: 'cross-provider',
+      file: `${RULES_DIR_NAME}/config.json`,
+      message: 'Canonical rulebook is not initialized (.rules/config.json missing). Run rulebook init or migrate.',
+      docUri: 'rulebook://docs/index',
+    });
+  }
+
+  // Check for personal absolute paths leaked into committed .rules/config.json hub settings
+  const rawHubPath = plan.config.hub?.path;
+  if (typeof rawHubPath === 'string' && (path.isAbsolute(rawHubPath) || rawHubPath.startsWith('~/') || /^[A-Za-z]:[\\/]/.test(rawHubPath))) {
+    findings.push({
+      severity: 'error',
+      code: 'hub_absolute_path_in_config',
+      provider: 'cross-provider',
+      file: `${RULES_DIR_NAME}/config.json`,
+      message: `Committed .rules/config.json contains machine-specific hub.path "${rawHubPath}". Register local hubs in ~/.config/rulebook/config.json or .rules/local.json and reference by hub.name instead.`,
+      docUri: 'rulebook://docs/index',
+    });
+  }
+
+  // Check hub freshness & local-edit conflicts when a centralized hub subscription is enabled
+  if (plan.configExists && plan.config.hub?.enabled) {
+    const hubCheck = pullHubRules({ repoRoot: root, scope: 'project', check: true, env });
+    if (hubCheck.conflicts?.length > 0) {
+      for (const c of hubCheck.conflicts) {
+        findings.push({
+          severity: 'warning',
+          code: 'hub_local_modification',
+          provider: 'cross-provider',
+          file: c.split(':')[0],
+          message: c,
+          docUri: 'rulebook://docs/index',
+        });
+      }
+    } else if (!hubCheck.ok && hubCheck.errors?.length > 0) {
+      for (const e of hubCheck.errors) {
+        findings.push({
+          severity: 'warning',
+          code: 'hub_unresolved',
+          provider: 'cross-provider',
+          file: `${RULES_DIR_NAME}/config.json`,
+          message: e,
+          docUri: 'rulebook://docs/index',
+        });
+      }
+    } else if (!hubCheck.inSync) {
+      findings.push({
+        severity: 'warning',
+        code: 'hub_behind_upstream',
+        provider: 'cross-provider',
+        file: `${RULES_DIR_NAME}/hub-lock.json`,
+        message: `Centralized hub "${hubCheck.hubName}" has updates (${hubCheck.added.length} added, ${hubCheck.updated.length} updated, ${hubCheck.pruned.length} pruned). Run rulebook hub sync.`,
+        docUri: 'rulebook://docs/index',
+      });
+    }
+  }
+
+  for (const err of plan.errors) {
+    const isBrace = /brace/i.test(err);
+    const isGlob = /glob|bracket/i.test(err);
+    findings.push({
+      severity: 'error',
+      code: isBrace ? 'claude_brace_budget' : isGlob ? 'invalid_glob' : 'invalid_canonical_rule',
+      provider: isBrace ? 'claude' : 'cross-provider',
+      file: RULES_DIR_NAME,
+      message: err,
+      docUri: isBrace || isGlob ? 'rulebook://docs/claude/modular-rules' : 'rulebook://docs/index',
+    });
+  }
+
+  for (const warn of plan.warnings) {
+    const isAntigravity = /antigravity/i.test(warn);
+    findings.push({
+      severity: 'warning',
+      code: isAntigravity ? 'antigravity_glob_normalization' : 'canonical_rule_warning',
+      provider: isAntigravity ? 'antigravity' : 'cross-provider',
+      file: RULES_DIR_NAME,
+      message: warn,
+      docUri: isAntigravity ? 'rulebook://docs/antigravity/modular-rules' : 'rulebook://docs/index',
+    });
+  }
+
+  // 1. Drift check against generated projections
+  let drift = null;
+  if (plan.configExists && plan.errors.length === 0) {
+    drift = applySync(root, { check: true });
+    for (const c of drift.conflicts) {
+      findings.push({
+        severity: 'error',
+        code: 'unmanaged_projection_conflict',
+        provider: 'cross-provider',
+        file: c.split(':')[0],
+        message: c,
+        docUri: 'rulebook://docs/index',
+      });
+    }
+    if (!drift.inSync && drift.conflicts.length === 0) {
+      const changed = [...drift.created, ...drift.updated, ...drift.pruned];
+      findings.push({
+        severity: 'warning',
+        code: 'projection_drift',
+        provider: 'cross-provider',
+        file: changed.join(', ') || '.rules/.manifest.json',
+        message: `Generated harness projections are out of sync with .rules/ (${drift.created.length} to create, ${drift.updated.length} to update, ${drift.pruned.length} to prune). Run rulebook sync.`,
+        docUri: 'rulebook://docs/index',
+      });
+    }
+  }
+
+  // 2. Budget calculations (AGENTS.md, Codex combined AGENTS.md, Antigravity per-file & aggregate tokens, Claude lines)
+  const agentsMdContent = plan.projections.get('AGENTS.md')?.content ?? (
+    fs.existsSync(path.join(root, 'AGENTS.md')) ? fs.readFileSync(path.join(root, 'AGENTS.md'), 'utf8') : ''
+  );
+  const agentsMdBytes = Buffer.byteLength(agentsMdContent, 'utf8');
+  const agentsMdLines = agentsMdContent ? agentsMdContent.split(/\r?\n/).length : 0;
+
+  // Find nested AGENTS.md files for Codex combined 32 KiB budget
+  const allRepoFiles = walkFiles(root);
+  const nestedAgentsFiles = allRepoFiles
+    .filter((f) => !f.isSymlink && (f.name === 'AGENTS.md' || f.name === 'AGENTS.override.md'))
+    .map((f) => toPosix(path.relative(root, f.full)))
+    .filter((rel) => rel !== 'AGENTS.md');
+
+  let nestedAgentsBytes = 0;
+  for (const rel of nestedAgentsFiles) {
+    nestedAgentsBytes += fs.statSync(path.join(root, rel)).size;
+  }
+  const codexCombinedBytes = agentsMdBytes + nestedAgentsBytes;
+
+  if (agentsMdBytes > budgets.agentsMdMaxBytes) {
+    findings.push({
+      severity: 'error',
+      code: 'antigravity_agents_md_cap',
+      provider: 'antigravity',
+      file: 'AGENTS.md',
+      message: `AGENTS.md is ${agentsMdBytes} bytes, exceeding Antigravity's ${budgets.agentsMdMaxBytes}-byte per-file truncation cap`,
+      docUri: 'rulebook://docs/antigravity/budgets-and-limits',
+    });
+  } else if (agentsMdBytes > Math.floor(budgets.agentsMdMaxBytes * 0.85)) {
+    findings.push({
+      severity: 'warning',
+      code: 'antigravity_agents_md_near_cap',
+      provider: 'antigravity',
+      file: 'AGENTS.md',
+      message: `AGENTS.md is ${agentsMdBytes} bytes (${Math.round((agentsMdBytes / budgets.agentsMdMaxBytes) * 100)}% of Antigravity's ${budgets.agentsMdMaxBytes}-byte cap)`,
+      docUri: 'rulebook://docs/antigravity/budgets-and-limits',
+    });
+  }
+
+  if (codexCombinedBytes > budgets.codexCombinedMaxBytes) {
+    findings.push({
+      severity: 'error',
+      code: 'codex_combined_agents_md_cap',
+      provider: 'codex',
+      file: 'AGENTS.md',
+      message: `Combined project AGENTS.md files total ${codexCombinedBytes} bytes, exceeding Codex's default ${budgets.codexCombinedMaxBytes}-byte project_doc_max_bytes cap (deeper files will be truncated or dropped)`,
+      docUri: 'rulebook://docs/codex/budgets-and-limits',
+    });
+  }
+
+  if (agentsMdLines > budgets.claudeRecommendedLines) {
+    findings.push({
+      severity: 'warning',
+      code: 'claude_agents_md_lines',
+      provider: 'claude',
+      file: 'AGENTS.md',
+      message: `AGENTS.md has ${agentsMdLines} lines (Claude Code recommends < ${budgets.claudeRecommendedLines} lines for optimal adherence; move domain rules to mode: glob or on-demand)`,
+      docUri: 'rulebook://docs/claude/budgets-and-auditing',
+    });
+  }
+
+  // Check per-file Antigravity 24 KB cap on projected modular rules
+  let antigravityAlwaysBytes = agentsMdBytes;
+  for (const [rel, proj] of plan.projections.entries()) {
+    if (!rel.startsWith('.agents/rules/')) continue;
+    const bytes = Buffer.byteLength(proj.content, 'utf8');
+    if (bytes > budgets.antigravityRuleMaxBytes) {
+      findings.push({
+        severity: 'error',
+        code: 'antigravity_rule_file_cap',
+        provider: 'antigravity',
+        file: rel,
+        message: `${rel} is ${bytes} bytes, exceeding Antigravity's ${budgets.antigravityRuleMaxBytes}-byte per-file truncation cap`,
+        docUri: 'rulebook://docs/antigravity/budgets-and-limits',
+      });
+    }
+  }
+
+  // 3. Hazard: CLAUDE.local.md exists without CLAUDE.md
+  if (fs.existsSync(path.join(root, 'CLAUDE.local.md')) && !fs.existsSync(path.join(root, 'CLAUDE.md'))) {
+    findings.push({
+      severity: 'warning',
+      code: 'claude_local_shadows_agents_md',
+      provider: 'claude',
+      file: 'CLAUDE.local.md',
+      message: 'CLAUDE.local.md exists without a root CLAUDE.md — under Claude Code default instructionFiles ("claude-md-or-agents-md"), CLAUDE.local.md silently suppresses root AGENTS.md',
+      docUri: 'rulebook://docs/claude/rules-discovery',
+    });
+  }
+
+  // 4. Hazard: Markdown files mistakenly placed inside .codex/rules/
+  const codexRulesDir = path.join(root, '.codex', 'rules');
+  if (fs.existsSync(codexRulesDir)) {
+    const codexEntries = walkFiles(codexRulesDir, { skipDirs: new Set() });
+    for (const entry of codexEntries) {
+      const rel = toPosix(path.relative(root, entry.full));
+      if (entry.name.toLowerCase().endsWith('.md')) {
+        findings.push({
+          severity: 'error',
+          code: 'codex_rules_markdown_ignored',
+          provider: 'codex',
+          file: rel,
+          message: `${rel} is ignored by Codex — .codex/rules/ ONLY loads Starlark *.rules execpolicy files, never Markdown prompt rules`,
+          docUri: 'rulebook://docs/codex/execpolicy-rules',
+        });
+      }
+      if (entry.isSymlink && entry.name.toLowerCase().endsWith('.rules')) {
+        findings.push({
+          severity: 'warning',
+          code: 'codex_execpolicy_symlink_ignored',
+          provider: 'codex',
+          file: rel,
+          message: `${rel} is a symlink — Codex execpolicy collection checks DirEntry::file_type().is_file() and does not follow symlinks`,
+          docUri: 'rulebook://docs/codex/execpolicy-rules',
+        });
+      }
+    }
+  }
+
+  // 5. Hazard: Unmanaged Antigravity rules without valid trigger, nested subdirs, or array globs
+  const agRulesDir = path.join(root, '.agents', 'rules');
+  const agRulesJson = path.join(root, '.agents', 'rules.json');
+  if (fs.existsSync(agRulesDir)) {
+    const entries = fs.readdirSync(agRulesDir, { withFileTypes: true });
+    for (const entry of entries) {
+      const full = path.join(agRulesDir, entry.name);
+      const rel = toPosix(path.relative(root, full));
+      if (entry.isSymbolicLink()) {
+        checkSymlinkTarget(root, full, rel, 'antigravity', findings);
+        continue;
+      }
+      if (entry.isDirectory()) {
+        if (!fs.existsSync(agRulesJson)) {
+          findings.push({
+            severity: 'warning',
+            code: 'antigravity_nested_rules_ignored',
+            provider: 'antigravity',
+            file: rel,
+            message: `Nested directory "${rel}" under .agents/rules/ is ignored by Antigravity unless registered in .agents/rules.json (rulebook flattens generated rules automatically)`,
+            docUri: 'rulebook://docs/antigravity/modular-rules',
+          });
+        }
+        continue;
+      }
+      if (entry.isFile() && entry.name.toLowerCase().endsWith('.md') && entry.name.toLowerCase() !== 'readme.md') {
+        const raw = fs.readFileSync(full, 'utf8');
+        if (raw.includes(GENERATED_PREFIX)) continue;
+        const parsed = parseFrontmatter(raw);
+        const trigger = parsed.data.trigger;
+        if (!parsed.hasFrontmatter || !VALID_ANTIGRAVITY_TRIGGERS.has(trigger)) {
+          findings.push({
+            severity: 'error',
+            code: 'antigravity_missing_trigger',
+            provider: 'antigravity',
+            file: rel,
+            message: `Unmanaged Antigravity rule "${rel}" is missing a valid snake_case "trigger" (always_on | model_decision | glob | manual) and will be silently discarded`,
+            docUri: 'rulebook://docs/antigravity/modular-rules',
+          });
+        } else {
+          if (trigger === 'always_on') {
+            antigravityAlwaysBytes += Buffer.byteLength(raw, 'utf8');
+          }
+          if (trigger === 'glob') {
+            const g = parsed.data.globs ?? parsed.data.glob;
+            if (Array.isArray(g)) {
+              findings.push({
+                severity: 'error',
+                code: 'antigravity_globs_array',
+                provider: 'antigravity',
+                file: rel,
+                message: `Unmanaged Antigravity rule "${rel}" uses a YAML array for "globs" — Antigravity requires a single comma-separated string`,
+                docUri: 'rulebook://docs/antigravity/modular-rules',
+              });
+            } else if (typeof g === 'string' && /\{[^}]+,[^}]+\}/.test(g)) {
+              findings.push({
+                severity: 'warning',
+                code: 'antigravity_globs_braces',
+                provider: 'antigravity',
+                file: rel,
+                message: `Unmanaged Antigravity rule "${rel}" uses brace syntax in "globs" — Antigravity does not expand braces; split into comma-separated patterns`,
+                docUri: 'rulebook://docs/antigravity/modular-rules',
+              });
+            }
+          }
+        }
+      }
+    }
+  }
+
+  // 6. Antigravity aggregate always-on token budget estimate (~20,000 tokens)
+  const antigravityAlwaysTokens = estimateTokens(antigravityAlwaysBytes);
+  if (antigravityAlwaysTokens > budgets.antigravityAlwaysMaxTokens) {
+    findings.push({
+      severity: 'warning',
+      code: 'antigravity_always_token_budget',
+      provider: 'antigravity',
+      file: 'AGENTS.md',
+      message: `Estimated always-on rules (~${antigravityAlwaysTokens} tokens) exceed Antigravity's ${budgets.antigravityAlwaysMaxTokens}-token aggregate budget (largest rules will be demoted to pointers)`,
+      docUri: 'rulebook://docs/antigravity/budgets-and-limits',
+    });
+  }
+
+  // 7. Symlink checks in .claude/rules/ and root CLAUDE.md / AGENTS.md
+  for (const rootFile of ['CLAUDE.md', 'AGENTS.md']) {
+    const abs = path.join(root, rootFile);
+    if (fs.existsSync(abs) || fs.lstatSync(abs, { throwIfNoEntry: false })) {
+      const stat = fs.lstatSync(abs, { throwIfNoEntry: false });
+      if (stat?.isSymbolicLink()) {
+        checkSymlinkTarget(root, abs, rootFile, rootFile === 'CLAUDE.md' ? 'claude' : 'antigravity', findings);
+      }
+    }
+  }
+  const claudeRulesDir = path.join(root, '.claude', 'rules');
+  if (fs.existsSync(claudeRulesDir)) {
+    const claudeEntries = walkFiles(claudeRulesDir, { skipDirs: new Set() });
+    for (const entry of claudeEntries) {
+      if (entry.isSymlink) {
+        checkSymlinkTarget(root, entry.full, toPosix(path.relative(root, entry.full)), 'claude', findings);
+      }
+    }
+  }
+
+  const errorCount = findings.filter((f) => f.severity === 'error').length;
+  const warningCount = findings.filter((f) => f.severity === 'warning').length;
+
+  return {
+    ok: errorCount === 0,
+    repoRoot: root,
+    initialized: plan.configExists,
+    ruleCount: plan.rules.length,
+    inSync: drift ? drift.inSync : false,
+    summary: {
+      errors: errorCount,
+      warnings: warningCount,
+      info: findings.filter((f) => f.severity === 'info').length,
+    },
+    budgets: {
+      agentsMd: {
+        bytes: agentsMdBytes,
+        lines: agentsMdLines,
+        estimatedTokens: estimateTokens(agentsMdBytes),
+        antigravityCapBytes: budgets.agentsMdMaxBytes,
+        claudeRecommendedLines: budgets.claudeRecommendedLines,
+      },
+      codexCombinedAgentsMd: {
+        bytes: codexCombinedBytes,
+        nestedFiles: nestedAgentsFiles,
+        capBytes: budgets.codexCombinedMaxBytes,
+      },
+      antigravityAlwaysOn: {
+        bytes: antigravityAlwaysBytes,
+        estimatedTokens: antigravityAlwaysTokens,
+        capTokens: budgets.antigravityAlwaysMaxTokens,
+      },
+    },
+    findings,
+  };
+}

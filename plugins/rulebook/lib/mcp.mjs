@@ -1,0 +1,922 @@
+// Zero-dependency stdio JSON-RPC 2.0 MCP server for rulebook.
+// Exposes per-provider reference docs (tools + resources), project & global rule tools,
+// unified status, and optional centralized hub repository tools.
+
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import {
+  applySync,
+  initRepo,
+  planProjections,
+  removeRule,
+  upsertRule,
+} from './compiler.mjs';
+import {
+  auditGlobal,
+  initGlobal,
+  planGlobalProjections,
+  removeGlobalRule,
+  syncGlobal,
+  upsertGlobalRule,
+} from './global.mjs';
+import {
+  getRulebookStatus,
+  initHub,
+  listHubCatalog,
+  listHubs,
+  pullHubRules,
+  readHubRule,
+  registerHub,
+  resolveHub,
+  searchHubRules,
+  storeHubRule,
+  subscribeToHub,
+  unregisterHub,
+} from './hub.mjs';
+import { auditRepo } from './auditor.mjs';
+import { migrateRepo } from './migrator.mjs';
+import {
+  MATRIX_TOPICS,
+  VALID_PROVIDERS,
+  getCrossProviderMatrix,
+  listDocs,
+  loadReferenceDocs,
+  readDoc,
+  searchDocs,
+} from './docs.mjs';
+import {
+  PLUGIN_VERSION,
+  globalRulesDir,
+  loadCanonicalRules,
+  loadCanonicalRulesFromDir,
+  normalizeRuleRelPath,
+  resolveRepoRoot,
+} from './config.mjs';
+import { VALID_HARNESSES, VALID_MODES } from './frontmatter.mjs';
+
+const LIB_DIR = fileURLToPath(new URL('.', import.meta.url));
+const MAX_FRAME_BYTES = 2 * 1024 * 1024;
+const PROTOCOL_VERSIONS = ['2025-11-25', '2025-06-18', '2025-03-26', '2024-11-05'];
+
+function validateArgs(schema, args) {
+  if (args === null || typeof args !== 'object' || Array.isArray(args)) {
+    throw new Error('Tool arguments must be an object');
+  }
+  const props = schema.properties ?? {};
+  const required = schema.required ?? [];
+  for (const key of required) {
+    if (args[key] === undefined) {
+      throw new Error(`Missing required argument "${key}"`);
+    }
+  }
+  if (schema.additionalProperties === false) {
+    for (const key of Object.keys(args)) {
+      if (!Object.prototype.hasOwnProperty.call(props, key)) {
+        throw new Error(`Unknown argument "${key}"`);
+      }
+    }
+  }
+  for (const [key, val] of Object.entries(args)) {
+    if (val === undefined) continue;
+    const def = props[key];
+    if (!def) continue;
+    if (def.type === 'string') {
+      if (typeof val !== 'string') throw new Error(`Argument "${key}" must be a string`);
+      if (def.enum && !def.enum.includes(val)) {
+        throw new Error(`Argument "${key}" must be one of: ${def.enum.join(', ')}`);
+      }
+    } else if (def.type === 'boolean') {
+      if (typeof val !== 'boolean') throw new Error(`Argument "${key}" must be a boolean`);
+    } else if (def.type === 'integer') {
+      if (typeof val !== 'number' || !Number.isInteger(val)) {
+        throw new Error(`Argument "${key}" must be an integer`);
+      }
+    } else if (def.type === 'array') {
+      if (!Array.isArray(val)) throw new Error(`Argument "${key}" must be an array`);
+      if (def.items?.type === 'string') {
+        for (const item of val) {
+          if (typeof item !== 'string') throw new Error(`Every item in "${key}" must be a string`);
+          if (def.items.enum && !def.items.enum.includes(item)) {
+            throw new Error(`Invalid item "${item}" in "${key}" (allowed: ${def.items.enum.join(', ')})`);
+          }
+        }
+      }
+    }
+  }
+}
+
+function resolveTargetRepo(args, defaultCwd) {
+  if (args.repo_path) return path.resolve(args.repo_path);
+  return resolveRepoRoot(defaultCwd);
+}
+
+function buildToolDefinitions(defaultCwd = process.cwd(), env = process.env) {
+  const repoPathProp = {
+    type: 'string',
+    description: 'Absolute or relative path to the target repository (defaults to current workspace root; ignored when scope is "global").',
+  };
+  const scopeProp = {
+    type: 'string',
+    enum: ['project', 'global'],
+    description: 'Target scope: "project" (.rules/ in repo, default) or "global" (~/.config/rulebook/ across all projects).',
+  };
+
+  return [
+    // --- Provider Reference Documentation Tools ---
+    {
+      name: 'docs_list',
+      description:
+        'List bundled official provider reference docs for Claude Code, OpenAI Codex, and Google Antigravity (rules discovery, frontmatter, globs, budgets, execpolicy, plugins).',
+      inputSchema: {
+        type: 'object',
+        additionalProperties: false,
+        properties: {
+          provider: {
+            type: 'string',
+            enum: VALID_PROVIDERS,
+            description: 'Optional provider filter.',
+          },
+        },
+      },
+      handler: (a) => ({ ok: true, docs: listDocs({ provider: a.provider }) }),
+    },
+    {
+      name: 'docs_read',
+      description:
+        'Read one bundled provider reference doc in full (including official source URLs) to ground cross-provider rule authoring and updates.',
+      inputSchema: {
+        type: 'object',
+        additionalProperties: false,
+        properties: {
+          uri: {
+            type: 'string',
+            description: 'Resource URI such as "rulebook://docs/claude/modular-rules" or "rulebook://docs/index".',
+          },
+          provider: {
+            type: 'string',
+            enum: VALID_PROVIDERS,
+            description: 'Provider folder ("claude", "codex", "antigravity", or "cross-provider").',
+          },
+          topic: {
+            type: 'string',
+            description: 'Topic filename stem (e.g. "modular-rules", "execpolicy-rules", "plugins", "index").',
+          },
+        },
+      },
+      handler: (a) => {
+        const doc = readDoc({ uri: a.uri, provider: a.provider, topic: a.topic });
+        if (!doc) throw new Error('Reference document not found. Call docs_list to see available URIs and topics.');
+        return { ok: true, doc };
+      },
+    },
+    {
+      name: 'docs_search',
+      description:
+        'Search across all bundled Claude Code, Codex, and Antigravity rules and plugin documentation by keyword or tag.',
+      inputSchema: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['query'],
+        properties: {
+          query: {
+            type: 'string',
+            description: 'Search keywords (e.g. "brace expansion", "32 KiB", "execpolicy", "CLAUDE.local.md", "trigger").',
+          },
+          provider: { type: 'string', enum: VALID_PROVIDERS, description: 'Optional provider scope.' },
+          limit: { type: 'integer', description: 'Maximum results to return (default 6, max 20).' },
+        },
+      },
+      handler: (a) => ({
+        ok: true,
+        query: a.query,
+        results: searchDocs(a.query, { provider: a.provider, limit: a.limit ?? 6 }),
+      }),
+    },
+    {
+      name: 'docs_matrix',
+      description:
+        'Return targeted cross-provider authoring guidance and per-harness constraints for a rule mode or concern (including "global" and "hub") before creating or updating a rule.',
+      inputSchema: {
+        type: 'object',
+        additionalProperties: false,
+        properties: {
+          topic: {
+            type: 'string',
+            enum: [...MATRIX_TOPICS, 'all'],
+            description: 'Rule mode or cross-provider topic (defaults to "all").',
+          },
+        },
+      },
+      handler: (a) => {
+        const result = getCrossProviderMatrix(a.topic ?? 'all');
+        if (!result) throw new Error(`Unknown matrix topic "${a.topic}". Valid topics: ${MATRIX_TOPICS.join(', ')}`);
+        return { ok: true, ...result };
+      },
+    },
+
+    // --- Status & Canonical Rule Management Tools (Project & Global Scopes) ---
+    {
+      name: 'rules_status',
+      description:
+        'Inspect unified rulebook state: whether project (.rules/config.json) and global (~/.config/rulebook/config.json) scopes are initialized, in sync, and subscribed to any registered centralized hub.',
+      inputSchema: {
+        type: 'object',
+        additionalProperties: false,
+        properties: {
+          repo_path: repoPathProp,
+        },
+      },
+      handler: (a) => getRulebookStatus(resolveTargetRepo(a, defaultCwd), env),
+    },
+    {
+      name: 'rules_init',
+      description:
+        'Initialize canonical rules at project scope (.rules/) or global scope (~/.config/rulebook/) and generate cross-harness projections.',
+      inputSchema: {
+        type: 'object',
+        additionalProperties: false,
+        properties: {
+          scope: scopeProp,
+          repo_path: repoPathProp,
+          harnesses: {
+            type: 'array',
+            items: { type: 'string', enum: VALID_HARNESSES },
+            description: 'Enabled harnesses (defaults to ["claude", "codex", "antigravity"]).',
+          },
+          agents_md_mode: {
+            type: 'string',
+            enum: ['generated', 'managed-section'],
+            description: 'Ownership mode for root instruction files ("generated" default for project; "managed-section" default for global).',
+          },
+          claude_on_demand: { type: 'string', enum: ['skill', 'index-only'] },
+          claude_manual: { type: 'string', enum: ['skill', 'index-only'] },
+          codex_index: { type: 'boolean' },
+          embed_sync: {
+            type: 'boolean',
+            description: 'Project scope only: write a standalone zero-dep .rules/sync.mjs into the repo for CI or plugin-less teammates.',
+          },
+          force: { type: 'boolean' },
+          dry_run: { type: 'boolean' },
+        },
+      },
+      handler: (a) => {
+        if ((a.scope ?? 'project') === 'global') {
+          return initGlobal({
+            harnesses: a.harnesses,
+            rootFileMode: a.agents_md_mode,
+            claudeOnDemand: a.claude_on_demand,
+            claudeManual: a.claude_manual,
+            codexIndex: a.codex_index,
+            force: Boolean(a.force),
+            dryRun: Boolean(a.dry_run),
+            env,
+          });
+        }
+        return initRepo(resolveTargetRepo(a, defaultCwd), {
+          harnesses: a.harnesses,
+          agentsMdMode: a.agents_md_mode,
+          claudeOnDemand: a.claude_on_demand,
+          claudeManual: a.claude_manual,
+          codexIndex: a.codex_index,
+          embedSync: Boolean(a.embed_sync),
+          force: Boolean(a.force),
+          dryRun: Boolean(a.dry_run),
+          libDir: LIB_DIR,
+        });
+      },
+    },
+    {
+      name: 'rules_list',
+      description:
+        'List all canonical rules in project (.rules/) or global (~/.config/rulebook/rules/) scope with mode, paths, description, overrides, metrics, and projected files.',
+      inputSchema: {
+        type: 'object',
+        additionalProperties: false,
+        properties: {
+          scope: scopeProp,
+          repo_path: repoPathProp,
+        },
+      },
+      handler: (a) => {
+        if ((a.scope ?? 'project') === 'global') {
+          const plan = planGlobalProjections(env);
+          return {
+            ok: true,
+            scope: 'global',
+            globalHome: plan.globalHome,
+            initialized: plan.installed,
+            config: plan.config.global,
+            overrides: plan.overrides,
+            rules: plan.rules.map((r) => ({
+              relPath: r.relPath,
+              sourcePath: r.sourcePath,
+              slug: r.slug,
+              fromHub: r.fromHub,
+              mode: r.frontmatter.mode ?? null,
+              description: r.frontmatter.description ?? '',
+              paths: r.frontmatter.paths ?? [],
+              overrides: r.frontmatter.overrides ?? null,
+              harnesses: r.frontmatter.harnesses ?? plan.config.global.harnesses,
+              priority: r.frontmatter.priority ?? 50,
+              bytes: r.bytes,
+              lines: r.lines,
+              projections: plan.ruleProjections.get(r.relPath) ?? [],
+              parseErrors: r.parseErrors,
+            })),
+          };
+        }
+        const repoRoot = resolveTargetRepo(a, defaultCwd);
+        const plan = planProjections(repoRoot);
+        return {
+          ok: true,
+          scope: 'project',
+          repoRoot,
+          initialized: plan.configExists,
+          config: plan.config,
+          overrides: plan.overrides,
+          rules: plan.rules.map((r) => ({
+            relPath: r.relPath,
+            sourcePath: r.sourcePath,
+            slug: r.slug,
+            fromHub: r.fromHub,
+            mode: r.frontmatter.mode ?? null,
+            description: r.frontmatter.description ?? '',
+            paths: r.frontmatter.paths ?? [],
+            overrides: r.frontmatter.overrides ?? null,
+            harnesses: r.frontmatter.harnesses ?? plan.config.harnesses,
+            priority: r.frontmatter.priority ?? 50,
+            bytes: r.bytes,
+            lines: r.lines,
+            projections: plan.ruleProjections.get(r.relPath) ?? [],
+            parseErrors: r.parseErrors,
+          })),
+        };
+      },
+    },
+    {
+      name: 'rules_read',
+      description:
+        'Read one canonical rule (project or global scope) along with parsed metadata and exact compiled projection previews.',
+      inputSchema: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['name'],
+        properties: {
+          scope: scopeProp,
+          repo_path: repoPathProp,
+          name: {
+            type: 'string',
+            description: 'Rule name or relative path (e.g. "api", "frontend/react.md", or "hub/personal/global/core.md").',
+          },
+        },
+      },
+      handler: (a) => {
+        const relPath = normalizeRuleRelPath(a.name);
+        if ((a.scope ?? 'project') === 'global') {
+          const rulesRoot = globalRulesDir(env);
+          const rule = loadCanonicalRulesFromDir(rulesRoot, rulesRoot).find((r) => r.relPath === relPath);
+          if (!rule) throw new Error(`Global rule "${relPath}" not found`);
+          const plan = planGlobalProjections(env);
+          const projPaths = plan.ruleProjections.get(relPath) ?? [];
+          const previews = {};
+          for (const p of projPaths) {
+            if (plan.projections.has(p)) previews[p] = plan.projections.get(p).content;
+          }
+          return { ok: true, scope: 'global', rule: { ...rule, projections: projPaths }, previews };
+        }
+        const repoRoot = resolveTargetRepo(a, defaultCwd);
+        const rule = loadCanonicalRules(repoRoot).find((r) => r.relPath === relPath);
+        if (!rule) throw new Error(`Canonical rule ".rules/${relPath}" not found`);
+        const plan = planProjections(repoRoot);
+        const projPaths = plan.ruleProjections.get(relPath) ?? [];
+        const previews = {};
+        for (const p of projPaths) {
+          if (plan.projections.has(p)) previews[p] = plan.projections.get(p).content;
+        }
+        return {
+          ok: true,
+          scope: 'project',
+          repoRoot,
+          rule: {
+            relPath: rule.relPath,
+            sourcePath: rule.sourcePath,
+            slug: rule.slug,
+            fromHub: rule.fromHub,
+            frontmatter: rule.frontmatter,
+            body: rule.body,
+            bytes: rule.bytes,
+            lines: rule.lines,
+            projections: projPaths,
+          },
+          previews,
+        };
+      },
+    },
+    {
+      name: 'rules_upsert',
+      description:
+        'Create or update a canonical rule (project or global scope) with validated frontmatter, optional hub rule override, automatic sync, and budget/lint diagnostics.',
+      inputSchema: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['name', 'mode', 'body'],
+        properties: {
+          scope: scopeProp,
+          repo_path: repoPathProp,
+          name: { type: 'string', description: 'Rule name or subdirectory path (e.g. "api", "frontend/react").' },
+          mode: { type: 'string', enum: VALID_MODES },
+          description: { type: 'string' },
+          paths: { type: 'array', items: { type: 'string' } },
+          harnesses: { type: 'array', items: { type: 'string', enum: VALID_HARNESSES } },
+          priority: { type: 'integer' },
+          id: { type: 'string' },
+          overrides: {
+            type: 'string',
+            description: 'Optional pulled hub rule path (e.g. "hub/personal/stacks/node-esm.md") that this local rule overrides.',
+          },
+          body: { type: 'string' },
+          sync: { type: 'boolean' },
+          force: { type: 'boolean' },
+        },
+      },
+      handler: (a) => {
+        if ((a.scope ?? 'project') === 'global') {
+          const result = upsertGlobalRule({
+            name: a.name,
+            mode: a.mode,
+            description: a.description,
+            paths: a.paths,
+            harnesses: a.harnesses,
+            priority: a.priority,
+            id: a.id,
+            overrides: a.overrides,
+            body: a.body,
+            sync: a.sync ?? true,
+            force: Boolean(a.force),
+            env,
+          });
+          if (!result.ok) return { ...result, guidance: getCrossProviderMatrix(a.mode) };
+          const audit = auditGlobal(env);
+          return { ...result, budgets: audit.budgets, auditFindings: audit.findings };
+        }
+        const repoRoot = resolveTargetRepo(a, defaultCwd);
+        const result = upsertRule(repoRoot, {
+          name: a.name,
+          mode: a.mode,
+          description: a.description,
+          paths: a.paths,
+          harnesses: a.harnesses,
+          priority: a.priority,
+          id: a.id,
+          overrides: a.overrides,
+          body: a.body,
+          sync: a.sync ?? true,
+          force: Boolean(a.force),
+        });
+        if (!result.ok) return { ...result, guidance: getCrossProviderMatrix(a.mode) };
+        const audit = auditRepo(repoRoot, { env });
+        return { ...result, budgets: audit.budgets, auditFindings: audit.findings };
+      },
+    },
+    {
+      name: 'rules_remove',
+      description: 'Delete a canonical rule (project or global scope) and prune its generated harness projections.',
+      inputSchema: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['name'],
+        properties: {
+          scope: scopeProp,
+          repo_path: repoPathProp,
+          name: { type: 'string' },
+          sync: { type: 'boolean' },
+        },
+      },
+      handler: (a) => {
+        if ((a.scope ?? 'project') === 'global') {
+          return removeGlobalRule(a.name, { sync: a.sync ?? true, env });
+        }
+        return removeRule(resolveTargetRepo(a, defaultCwd), a.name, { sync: a.sync ?? true });
+      },
+    },
+    {
+      name: 'rules_sync',
+      description:
+        'Compile canonical rules into harness projections for project or global scope (or verify zero drift with check: true).',
+      inputSchema: {
+        type: 'object',
+        additionalProperties: false,
+        properties: {
+          scope: scopeProp,
+          repo_path: repoPathProp,
+          check: { type: 'boolean' },
+          force: { type: 'boolean' },
+        },
+      },
+      handler: (a) => {
+        if ((a.scope ?? 'project') === 'global') {
+          return syncGlobal({ check: Boolean(a.check), force: Boolean(a.force), env });
+        }
+        return applySync(resolveTargetRepo(a, defaultCwd), { check: Boolean(a.check), force: Boolean(a.force) });
+      },
+    },
+    {
+      name: 'rules_audit',
+      description:
+        'Run deterministic cross-harness validation (budgets, frontmatter, globs, brace limits, drift, hub freshness, CLAUDE.local.md traps, stray .codex/rules/*.md, symlinks) for project or global scope.',
+      inputSchema: {
+        type: 'object',
+        additionalProperties: false,
+        properties: {
+          scope: scopeProp,
+          repo_path: repoPathProp,
+        },
+      },
+      handler: (a) => {
+        if ((a.scope ?? 'project') === 'global') return auditGlobal(env);
+        return auditRepo(resolveTargetRepo(a, defaultCwd), { env });
+      },
+    },
+    {
+      name: 'rules_migrate',
+      description:
+        'Discover existing AGENTS.md, CLAUDE.md, GEMINI.md, .claude/rules/, .agents/rules/, and .cursor/rules/ files and preview (dry_run: true) or import them into canonical .rules/ (preserving .codex/rules/*.rules untouched).',
+      inputSchema: {
+        type: 'object',
+        additionalProperties: false,
+        properties: {
+          repo_path: repoPathProp,
+          dry_run: { type: 'boolean' },
+          harnesses: { type: 'array', items: { type: 'string', enum: VALID_HARNESSES } },
+          remove_legacy: { type: 'boolean' },
+        },
+      },
+      handler: (a) =>
+        migrateRepo(resolveTargetRepo(a, defaultCwd), {
+          dryRun: a.dry_run ?? true,
+          harnesses: a.harnesses,
+          removeLegacy: Boolean(a.remove_legacy),
+        }),
+    },
+
+    // --- Centralized Hub Repository Tools (Optional Advanced Management) ---
+    {
+      name: 'hub_init',
+      description:
+        'Initialize a centralized rulebook hub repository in a user-selected directory (scaffolds rulebook-hub.json, rules/, packs/base.json, README.md, auto-commits by default, and registers in ~/.config/rulebook/config.json).',
+      inputSchema: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['hub_path'],
+        properties: {
+          hub_path: { type: 'string', description: 'Directory of the user-selected hub repository to initialize.' },
+          name: { type: 'string', description: 'Logical hub name (defaults to directory basename).' },
+          description: { type: 'string' },
+          remote: { type: 'string', description: 'Optional git remote URL for the hub.' },
+          default_branch: { type: 'string', description: 'Default git branch name (default "main").' },
+          git_init: { type: 'boolean', description: 'Run git init if not already a git repo (default true).' },
+          commit: { type: 'boolean', description: 'Auto-commit scaffolded hub files locally (default true).' },
+          register: { type: 'boolean', description: 'Register hub in ~/.config/rulebook/config.json (default true).' },
+          set_default: { type: 'boolean', description: 'Set as defaultHub in global config (default true if first hub).' },
+        },
+      },
+      handler: (a) =>
+        initHub(a.hub_path, {
+          name: a.name,
+          description: a.description,
+          remote: a.remote,
+          defaultBranch: a.default_branch ?? 'main',
+          gitInit: a.git_init ?? true,
+          commit: a.commit ?? true,
+          register: a.register ?? true,
+          setDefault: Boolean(a.set_default),
+          env,
+        }),
+    },
+    {
+      name: 'hub_register',
+      description:
+        'List, register, or unregister centralized rulebook hubs in ~/.config/rulebook/config.json (by local path and/or git remote URL).',
+      inputSchema: {
+        type: 'object',
+        additionalProperties: false,
+        properties: {
+          action: { type: 'string', enum: ['list', 'register', 'unregister'], description: 'Default "list".' },
+          name: { type: 'string', description: 'Logical hub name.' },
+          hub_path: { type: 'string', description: 'Local path to an existing hub checkout.' },
+          remote: { type: 'string', description: 'Git remote URL of the hub.' },
+          default_branch: { type: 'string' },
+          set_default: { type: 'boolean' },
+        },
+      },
+      handler: (a) => {
+        const action = a.action ?? 'list';
+        if (action === 'list') return listHubs(env);
+        if (action === 'unregister') {
+          if (!a.name) throw new Error('Argument "name" is required for unregister');
+          return unregisterHub(a.name, { env });
+        }
+        return registerHub({
+          name: a.name,
+          hubPath: a.hub_path,
+          remote: a.remote,
+          defaultBranch: a.default_branch ?? 'main',
+          setDefault: Boolean(a.set_default),
+          env,
+        });
+      },
+    },
+    {
+      name: 'hub_browse',
+      description:
+        'Browse a centralized rulebook hub: list packs and rules ("catalog"), search rules by keyword ("search"), or read one hub rule in full ("read").',
+      inputSchema: {
+        type: 'object',
+        additionalProperties: false,
+        properties: {
+          action: { type: 'string', enum: ['catalog', 'search', 'read'], description: 'Default "catalog".' },
+          hub_name: { type: 'string', description: 'Registered hub name (defaults to project hub or defaultHub).' },
+          hub_path: { type: 'string', description: 'Optional explicit local hub path.' },
+          hub_remote: { type: 'string', description: 'Optional remote git URL.' },
+          repo_path: repoPathProp,
+          query: { type: 'string', description: 'Search query when action is "search".' },
+          rule_path: { type: 'string', description: 'Rule path inside hub (e.g. "stacks/node-esm.md") when action is "read".' },
+          fetch: { type: 'boolean', description: 'Fetch latest remote commits when resolving a cached remote hub.' },
+        },
+      },
+      handler: (a) => {
+        const resolved = resolveHub({
+          repoRoot: resolveTargetRepo(a, defaultCwd),
+          hubName: a.hub_name,
+          hubPath: a.hub_path,
+          hubRemote: a.hub_remote,
+          fetch: Boolean(a.fetch),
+          env,
+        });
+        if (!resolved.ok) return resolved;
+        const action = a.action ?? 'catalog';
+        if (action === 'read') {
+          if (!a.rule_path) throw new Error('Argument "rule_path" is required when action is "read"');
+          return readHubRule(resolved.dir, a.rule_path);
+        }
+        if (action === 'search') {
+          if (!a.query) throw new Error('Argument "query" is required when action is "search"');
+          return searchHubRules(resolved.dir, a.query);
+        }
+        return listHubCatalog(resolved.dir);
+      },
+    },
+    {
+      name: 'hub_store',
+      description:
+        'Store a canonical rule into a centralized rulebook hub (either directly or by promoting an existing project rule via from_repo_rule), optionally add it to a pack, refresh hub README.md, and auto-commit locally by default.',
+      inputSchema: {
+        type: 'object',
+        additionalProperties: false,
+        properties: {
+          hub_name: { type: 'string', description: 'Registered hub name (defaults to project hub or defaultHub).' },
+          hub_path: { type: 'string', description: 'Optional explicit local hub path.' },
+          repo_path: repoPathProp,
+          from_repo_rule: {
+            type: 'string',
+            description: 'Optional existing rule in current project .rules/ to promote into the hub.',
+          },
+          name: {
+            type: 'string',
+            description: 'Destination path inside hub rules/ (e.g. "stacks/postgres.md"; defaults to from_repo_rule when promoting).',
+          },
+          mode: { type: 'string', enum: VALID_MODES },
+          description: { type: 'string' },
+          paths: { type: 'array', items: { type: 'string' } },
+          harnesses: { type: 'array', items: { type: 'string', enum: VALID_HARNESSES } },
+          priority: { type: 'integer' },
+          id: { type: 'string' },
+          body: { type: 'string' },
+          pack: { type: 'string', description: 'Optional pack name in packs/<pack>.json to include this rule in.' },
+          pack_description: { type: 'string' },
+          link_local: {
+            type: 'boolean',
+            description: 'When promoting from_repo_rule, replace the local copy with a hub subscription and pull immediately.',
+          },
+          commit: { type: 'boolean', description: 'Auto-commit changed hub files locally (default true; never auto-pushes).' },
+          commit_message: { type: 'string' },
+          dry_run: { type: 'boolean' },
+        },
+      },
+      handler: (a) => {
+        const repoRoot = resolveTargetRepo(a, defaultCwd);
+        const resolved = resolveHub({
+          repoRoot,
+          hubName: a.hub_name,
+          hubPath: a.hub_path,
+          env,
+        });
+        if (!resolved.ok) return resolved;
+        return storeHubRule(resolved.dir, {
+          name: a.name,
+          mode: a.mode,
+          description: a.description,
+          paths: a.paths,
+          harnesses: a.harnesses,
+          priority: a.priority,
+          id: a.id,
+          body: a.body,
+          pack: a.pack ?? null,
+          packDescription: a.pack_description ?? '',
+          fromRepoRoot: a.from_repo_rule ? repoRoot : null,
+          fromRepoRule: a.from_repo_rule ?? null,
+          linkLocal: Boolean(a.link_local),
+          commit: a.commit ?? true,
+          commitMessage: a.commit_message ?? null,
+          dryRun: Boolean(a.dry_run),
+          env,
+        });
+      },
+    },
+    {
+      name: 'hub_subscribe',
+      description:
+        'Attach or update a project or global scope subscription to a centralized rulebook hub (packs, include, exclude, ref) using portable config, and immediately pull + sync.',
+      inputSchema: {
+        type: 'object',
+        additionalProperties: false,
+        properties: {
+          scope: scopeProp,
+          repo_path: repoPathProp,
+          hub_name: { type: 'string' },
+          hub_path: { type: 'string' },
+          hub_remote: { type: 'string' },
+          ref: { type: 'string' },
+          packs: { type: 'array', items: { type: 'string' } },
+          include: { type: 'array', items: { type: 'string' } },
+          exclude: { type: 'array', items: { type: 'string' } },
+          pull: { type: 'boolean', description: 'Immediately pull rules and sync projections (default true).' },
+          force: { type: 'boolean' },
+          fetch: { type: 'boolean' },
+        },
+      },
+      handler: (a) =>
+        subscribeToHub({
+          repoRoot: (a.scope ?? 'project') === 'global' ? null : resolveTargetRepo(a, defaultCwd),
+          scope: a.scope ?? 'project',
+          hubName: a.hub_name,
+          hubPath: a.hub_path,
+          hubRemote: a.hub_remote,
+          ref: a.ref,
+          packs: a.packs ?? [],
+          include: a.include ?? [],
+          exclude: a.exclude ?? [],
+          pull: a.pull ?? true,
+          force: Boolean(a.force),
+          fetch: Boolean(a.fetch),
+          env,
+        }),
+    },
+    {
+      name: 'hub_sync',
+      description:
+        'Pull subscribed rules from the configured centralized hub into project (.rules/hub/) or global (~/.config/rulebook/rules/hub/) scope with SHA-256 lock verification, then compile harness projections (or verify freshness with check: true).',
+      inputSchema: {
+        type: 'object',
+        additionalProperties: false,
+        properties: {
+          scope: scopeProp,
+          repo_path: repoPathProp,
+          check: { type: 'boolean', description: 'Read-only freshness & local-edit check (default false).' },
+          force: { type: 'boolean', description: 'Overwrite locally modified pulled hub files (default false).' },
+          fetch: { type: 'boolean', description: 'Run git fetch first when using a remote cached hub (default false).' },
+        },
+      },
+      handler: (a) =>
+        pullHubRules({
+          repoRoot: (a.scope ?? 'project') === 'global' ? null : resolveTargetRepo(a, defaultCwd),
+          scope: a.scope ?? 'project',
+          check: Boolean(a.check),
+          force: Boolean(a.force),
+          fetch: Boolean(a.fetch),
+          env,
+        }),
+    },
+  ];
+}
+
+export async function handleRpc(request, { defaultCwd = process.cwd(), env = process.env } = {}) {
+  const { method, id, params = {} } = request ?? {};
+  if (id === undefined) return null;
+
+  const ok = (result) => ({ jsonrpc: '2.0', id, result });
+  const err = (code, message) => ({ jsonrpc: '2.0', id, error: { code, message } });
+
+  if (request.jsonrpc !== '2.0') return err(-32600, 'Invalid JSON-RPC request');
+
+  if (method === 'initialize') {
+    const version = PROTOCOL_VERSIONS.includes(params.protocolVersion)
+      ? params.protocolVersion
+      : PROTOCOL_VERSIONS[0];
+    return ok({
+      protocolVersion: version,
+      capabilities: { tools: {}, resources: {} },
+      serverInfo: { name: 'rulebook', version: PLUGIN_VERSION },
+    });
+  }
+
+  if (method === 'ping') return ok({});
+
+  if (method === 'resources/list') {
+    const docs = loadReferenceDocs();
+    return ok({
+      resources: docs.map((d) => ({
+        uri: d.uri,
+        name: d.title,
+        description: d.summary,
+        mimeType: 'text/markdown',
+      })),
+    });
+  }
+
+  if (method === 'resources/templates/list') {
+    return ok({ resourceTemplates: [] });
+  }
+
+  if (method === 'resources/read') {
+    const doc = readDoc({ uri: params.uri });
+    if (!doc) return err(-32002, `Unknown rulebook resource: ${params.uri}`);
+    const header = [
+      `# ${doc.title}`,
+      '',
+      `> Provider: \`${doc.provider}\` | Verified: \`${doc.verified}\` | URI: \`${doc.uri}\``,
+      doc.sources.length > 0 ? `> Sources: ${doc.sources.join(', ')}` : null,
+      '',
+    ]
+      .filter((line) => line !== null)
+      .join('\n');
+    return ok({
+      contents: [{ uri: doc.uri, mimeType: 'text/markdown', text: `${header}${doc.content}\n` }],
+    });
+  }
+
+  const tools = buildToolDefinitions(defaultCwd, env);
+
+  if (method === 'tools/list') {
+    return ok({
+      tools: tools.map(({ name, description, inputSchema }) => ({ name, description, inputSchema })),
+    });
+  }
+
+  if (method !== 'tools/call') return err(-32601, `Unknown MCP method: ${method}`);
+
+  const descriptor = tools.find((t) => t.name === params.name);
+  if (!descriptor) return err(-32602, `Unknown tool: ${params.name}`);
+
+  const toolArgs = params.arguments ?? {};
+  try {
+    validateArgs(descriptor.inputSchema, toolArgs);
+  } catch (e) {
+    return err(-32602, e.message);
+  }
+
+  try {
+    const value = await descriptor.handler(toolArgs);
+    return ok({
+      content: [{ type: 'text', text: JSON.stringify(value, null, 2) }],
+      isError: false,
+    });
+  } catch (e) {
+    return ok({
+      content: [{ type: 'text', text: JSON.stringify({ ok: false, error: e.message }, null, 2) }],
+      isError: true,
+    });
+  }
+}
+
+export async function serveMcp(
+  stream = process.stdin,
+  output = process.stdout,
+  { defaultCwd = process.cwd(), env = process.env } = {},
+) {
+  const write = (msg) => output.write(`${JSON.stringify(msg)}\n`);
+  let buffer = Buffer.alloc(0);
+
+  for await (const chunk of stream) {
+    const piece = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk, 'utf8');
+    buffer = Buffer.concat([buffer, piece]);
+    for (;;) {
+      const nl = buffer.indexOf(0x0a);
+      if (nl < 0) break;
+      if (nl > MAX_FRAME_BYTES) throw new Error('MCP frame exceeds size limit');
+      const line = buffer.subarray(0, nl).toString('utf8').trim();
+      buffer = buffer.subarray(nl + 1);
+      if (!line) continue;
+      let msg;
+      try {
+        msg = JSON.parse(line);
+      } catch {
+        write({ jsonrpc: '2.0', id: null, error: { code: -32700, message: 'Invalid JSON' } });
+        continue;
+      }
+      const reply = await handleRpc(msg, { defaultCwd, env });
+      if (reply) write(reply);
+    }
+    if (buffer.length > MAX_FRAME_BYTES) throw new Error('MCP frame exceeds size limit');
+  }
+}
