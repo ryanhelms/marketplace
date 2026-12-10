@@ -1,0 +1,230 @@
+# Reusable: build and deploy a plugin's React + Vite static website to Cloudflare Workers Static Assets.
+#
+# Call from a plugin repository on push to main (and optionally pull_request with dry-run: true):
+#
+#   jobs:
+#     deploy-site:
+#       uses: ryanhelms/marketplace/.github/workflows/deploy-site.yml@main
+#       with:
+#         site-path: site
+#         plugin-path: .
+#         custom-domain: my-plugin.helms.ai   # optional; omit for *.workers.dev
+#       secrets:
+#         cloudflare-api-token: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+#         cloudflare-account-id: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+#         packages-token: ${{ secrets.PACKAGES_READ_TOKEN }}   # optional if GITHUB_TOKEN has package access
+name: deploy-site
+
+on:
+  workflow_call:
+    inputs:
+      site-path:
+        description: Folder holding the React + Vite plugin website (default site; use . for standalone site repos)
+        type: string
+        default: site
+      plugin-path:
+        description: Folder holding .claude-plugin/plugin.json to read the canonical plugin version from
+        type: string
+        default: .
+      worker-name:
+        description: Optional Cloudflare Worker name override (defaults to wrangler.jsonc name or <plugin>-site)
+        type: string
+        default: ""
+      custom-domain:
+        description: Optional Cloudflare custom domain (e.g. rulebook.helms.ai); omit to serve on *.workers.dev
+        type: string
+        default: ""
+      node-version:
+        type: string
+        default: "24"
+      check-rulebook:
+        description: Verify canonical rulebook projections (.rules/sync.mjs --check) when present
+        type: boolean
+        default: true
+      dry-run:
+        description: Build, test, and verify version.json without deploying to Cloudflare
+        type: boolean
+        default: false
+    secrets:
+      cloudflare-api-token:
+        description: Cloudflare API token with Workers Scripts Edit (and Zone/Custom Domain permissions when custom-domain is set)
+        required: false
+      cloudflare-account-id:
+        description: Cloudflare Account ID (kept in secrets so public repos never commit account IDs)
+        required: false
+      packages-token:
+        description: Optional token with read:packages for private @ryanhelms/* GitHub Packages (falls back to GITHUB_TOKEN)
+        required: false
+
+jobs:
+  deploy-site:
+    runs-on: ubuntu-latest
+    env:
+      NODE_AUTH_TOKEN: ${{ secrets.packages-token || github.token }}
+      CF_TOKEN: ${{ secrets.cloudflare-api-token }}
+      CF_ACCOUNT: ${{ secrets.cloudflare-account-id }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Check website folder exists
+        id: check
+        env:
+          SITE_PATH: ${{ inputs.site-path }}
+        run: |
+          if [ -f "$SITE_PATH/package.json" ]; then
+            echo "exists=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "exists=false" >> "$GITHUB_OUTPUT"
+            echo "No website found at $SITE_PATH/package.json; skipping deploy."
+          fi
+
+      - uses: actions/setup-node@v7
+        if: steps.check.outputs.exists == 'true'
+        with:
+          node-version: ${{ inputs.node-version }}
+
+      - name: Check canonical rulebook projections
+        if: steps.check.outputs.exists == 'true' && inputs.check-rulebook
+        run: |
+          if [ -f ".rules/sync.mjs" ]; then
+            node .rules/sync.mjs --check
+          elif [ -f "${{ inputs.site-path }}/.rules/sync.mjs" ]; then
+            node "${{ inputs.site-path }}/.rules/sync.mjs" --check
+          else
+            echo "No embedded .rules/sync.mjs found; skipping drift check."
+          fi
+
+      - name: Resolve plugin name and version
+        id: meta
+        if: steps.check.outputs.exists == 'true'
+        env:
+          SITE_PATH: ${{ inputs.site-path }}
+          PLUGIN_PATH: ${{ inputs.plugin-path }}
+        run: |
+          node - <<'EOF' >> "$GITHUB_OUTPUT"
+          const fs = require('node:fs');
+          const path = require('node:path');
+          const { execSync } = require('node:child_process');
+
+          const sitePath = process.env.SITE_PATH || 'site';
+          const pluginPath = process.env.PLUGIN_PATH || '.';
+
+          const readJson = (p) => (fs.existsSync(p) ? JSON.parse(fs.readFileSync(p, 'utf8')) : null);
+          const pluginJson = readJson(path.join(pluginPath, '.claude-plugin', 'plugin.json'));
+          const siteConfig = readJson(path.join(sitePath, 'plugin.site.json'));
+          const sitePkg = readJson(path.join(sitePath, 'package.json'));
+
+          const name = pluginJson?.name || siteConfig?.name || sitePkg?.name || 'plugin-site';
+          const version = pluginJson?.version || siteConfig?.version || sitePkg?.version || '0.0.0';
+          const sha = (process.env.GITHUB_SHA || execSync('git rev-parse HEAD', { encoding: 'utf8' }).trim());
+          const shortSha = sha.slice(0, 7);
+          const builtAt = execSync('git log -1 --format=%cI', { encoding: 'utf8' }).trim() || new Date().toISOString();
+
+          console.log(`name=${name}`);
+          console.log(`version=${version}`);
+          console.log(`tag=v${version}`);
+          console.log(`sha=${sha}`);
+          console.log(`short_sha=${shortSha}`);
+          console.log(`built_at=${builtAt}`);
+          EOF
+
+      - name: Install website dependencies
+        if: steps.check.outputs.exists == 'true'
+        working-directory: ${{ inputs.site-path }}
+        run: |
+          if [ -f package-lock.json ]; then
+            npm ci --no-audit --no-fund
+          else
+            npm install --no-audit --no-fund
+          fi
+
+      - name: Typecheck, test, and build static website
+        if: steps.check.outputs.exists == 'true'
+        working-directory: ${{ inputs.site-path }}
+        env:
+          VITE_PLUGIN_NAME: ${{ steps.meta.outputs.name }}
+          VITE_PLUGIN_VERSION: ${{ steps.meta.outputs.version }}
+          VITE_RELEASE_TAG: ${{ steps.meta.outputs.tag }}
+          VITE_GIT_SHA: ${{ steps.meta.outputs.short_sha }}
+          VITE_BUILD_DATE: ${{ steps.meta.outputs.built_at }}
+        run: |
+          npm run typecheck --if-present
+          npm test --if-present
+          npm run build
+
+      - name: Verify built dist/version.json
+        if: steps.check.outputs.exists == 'true'
+        working-directory: ${{ inputs.site-path }}
+        env:
+          EXPECTED_VERSION: ${{ steps.meta.outputs.version }}
+        run: |
+          node -e '
+            const fs = require("node:fs");
+            const v = JSON.parse(fs.readFileSync("dist/version.json", "utf8"));
+            if (v.version !== process.env.EXPECTED_VERSION) {
+              console.error(`version.json mismatch: got ${v.version}, expected ${process.env.EXPECTED_VERSION}`);
+              process.exit(1);
+            }
+            console.log("Verified dist/version.json:", v);
+          '
+
+      - name: Warn when Cloudflare token is missing
+        if: steps.check.outputs.exists == 'true' && !inputs.dry-run && env.CF_TOKEN == ''
+        run: |
+          echo "::warning::CLOUDFLARE_API_TOKEN secret is not set; static site built and verified, but Cloudflare deploy was skipped."
+
+      - name: Deploy to Cloudflare Workers Static Assets
+        if: steps.check.outputs.exists == 'true' && !inputs.dry-run && env.CF_TOKEN != ''
+        working-directory: ${{ inputs.site-path }}
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.cloudflare-api-token }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.cloudflare-account-id }}
+          WORKER_NAME_OVERRIDE: ${{ inputs.worker-name }}
+          CUSTOM_DOMAIN: ${{ inputs.custom-domain }}
+          PLUGIN_NAME: ${{ steps.meta.outputs.name }}
+          PLUGIN_VERSION: ${{ steps.meta.outputs.version }}
+          SHORT_SHA: ${{ steps.meta.outputs.short_sha }}
+        run: |
+          node - <<'EOF'
+          const fs = require('node:fs');
+          const path = require('node:path');
+
+          const src = fs.existsSync('wrangler.jsonc')
+            ? 'wrangler.jsonc'
+            : (fs.existsSync('wrangler.json') ? 'wrangler.json' : null);
+
+          let cfg = {
+            name: `${process.env.PLUGIN_NAME}-site`,
+            compatibility_date: '2026-11-01',
+            assets: {
+              directory: './dist',
+              html_handling: 'auto-trailing-slash',
+              not_found_handling: '404-page',
+            },
+            observability: { enabled: true },
+          };
+
+          if (src) {
+            // Strip JSONC single-line/block comments safely
+            const raw = fs.readFileSync(src, 'utf8')
+              .replace(/\/\*[\s\S]*?\*\//g, '')
+              .replace(/^\s*\/\/.*$/gm, '');
+            cfg = JSON.parse(raw);
+          }
+
+          if (process.env.WORKER_NAME_OVERRIDE) {
+            cfg.name = process.env.WORKER_NAME_OVERRIDE;
+          }
+          if (process.env.CUSTOM_DOMAIN) {
+            cfg.routes = [{ pattern: process.env.CUSTOM_DOMAIN, custom_domain: true }];
+          }
+
+          fs.writeFileSync('.wrangler-ci.json', JSON.stringify(cfg, null, 2) + '\n', 'utf8');
+          EOF
+          trap 'rm -f .wrangler-ci.json' EXIT
+          npx wrangler deploy \
+            --config .wrangler-ci.json \
+            --tag "v${PLUGIN_VERSION}-${SHORT_SHA}" \
+            --message "Deploy ${PLUGIN_NAME} v${PLUGIN_VERSION} (${SHORT_SHA})"

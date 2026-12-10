@@ -53,6 +53,12 @@ A plugin repo builds and tests the plugin in its own CI, and this repo's shared 
 
 When the version in the plugin's `plugin.json` differs from the one in `plugins/<name>/.vendored-from`, the workflow builds, tests, strict-validates and opens a pull request titled `feat: deploy <name> <version>` (or `fix:` for a patch). It strips `version` from the vendored `plugin.json` and writes `.vendored-from` with the source version and commit. [scripts/vendor.mjs](scripts/vendor.mjs) does the work.
 
+## Shared plugin website deployment & `@ryanhelms/*` sync
+
+- **Unified plugin release (`.github/workflows/release-plugin.yml`)**: Calls both `vendor.yml` (marketplace PR) and `deploy-site.yml` (Cloudflare Workers Static Assets deployment) on push to `main`.
+- **Static site deploy (`.github/workflows/deploy-site.yml`)**: Reads the plugin's canonical version from `.claude-plugin/plugin.json`, checks canonical `rulebook` projections (`.rules/sync.mjs --check`), builds the React + Vite website (`site/`) with `VITE_PLUGIN_VERSION`, verifies `dist/version.json`, and deploys to Cloudflare Workers Static Assets with `--tag v<version>-<short-sha>` (supporting optional `<plugin>.helms.ai` custom domains or `*.workers.dev`).
+- **Auto-sync `@ryanhelms/*` packages (`.github/workflows/sync-ryanhelms-deps.yml`)**: Scans root and `site/` `package.json` files for `@ryanhelms/*` packages (`@ryanhelms/tokens`, `@ryanhelms/ui`, `@ryanhelms/okf`, `@ryanhelms/mcp-kit`, etc.), bumps to the latest GitHub Packages version, verifies tests/builds, and commits directly or opens a PR when triggered by `repository_dispatch: ryanhelms-package-published` or schedule.
+
 ## Commits and releases
 
 - **Commits** follow [Conventional Commits](https://www.conventionalcommits.org), enforced by `.githooks/commit-msg` (`core.hooksPath=.githooks`; `scripts/bump.mjs` sets it if a clone lacks it). Pull request titles follow the same form, because merges are squashed.
@@ -63,11 +69,15 @@ When the version in the plugin's `plugin.json` differs from the one in `plugins/
 ## Layout
 
 ```
-.claude-plugin/marketplace.json   the index
-plugins/<name>/                    a plugin; vendored ones carry .vendored-from
-scripts/vendor.mjs                 vendors one CI-built plugin (used by vendor.yml)
-scripts/bump.mjs                   releases the marketplace
-.github/workflows/vendor.yml       the shared, reusable vendor workflow
-.github/workflows/release.yml      releases after each merge
-.github/workflows/guard.yml        gitleaks and the public-only checks
+.claude-plugin/marketplace.json             the index
+plugins/<name>/                             a plugin; vendored ones carry .vendored-from
+scripts/vendor.mjs                          vendors one CI-built plugin (used by vendor.yml)
+scripts/bump.mjs                            releases the marketplace
+scripts/sync-ryanhelms-deps.mjs             updates @ryanhelms/* deps to latest GitHub Packages
+.github/workflows/vendor.yml                reusable marketplace vendoring workflow
+.github/workflows/deploy-site.yml           reusable Cloudflare Workers Static Assets deploy workflow
+.github/workflows/release-plugin.yml        unified vendor + site deploy reusable workflow
+.github/workflows/sync-ryanhelms-deps.yml   reusable @ryanhelms/* package auto-sync workflow
+.github/workflows/release.yml               releases the marketplace after each merge
+.github/workflows/guard.yml                 gitleaks and the public-only checks
 ```

@@ -1,0 +1,140 @@
+# Reusable: automatically update @ryanhelms/* npm dependencies (such as @ryanhelms/tokens,
+# @ryanhelms/ui, @ryanhelms/okf, @ryanhelms/mcp-kit) to their latest GitHub Packages versions,
+# run verification, and either commit directly or open a pull request.
+#
+# Trigger from repository_dispatch (type: ryanhelms-package-published), schedule, or workflow_dispatch.
+name: sync-ryanhelms-deps
+
+on:
+  workflow_call:
+    inputs:
+      dirs:
+        description: Comma-separated directories to scan for package.json files
+        type: string
+        default: ".,site"
+      scope:
+        description: Scoped npm namespace to update
+        type: string
+        default: "@ryanhelms"
+      node-version:
+        type: string
+        default: "24"
+      commit-mode:
+        description: "'direct' pushes straight to base-branch (recommended for template repo); 'pr' opens a pull request"
+        type: string
+        default: "pr"
+      base-branch:
+        type: string
+        default: "main"
+      run-tests:
+        type: boolean
+        default: true
+    secrets:
+      packages-token:
+        description: Token with read:packages for private @ryanhelms/* GitHub Packages (falls back to GITHUB_TOKEN)
+        required: false
+      write-token:
+        description: Optional token with contents/pull-requests write (falls back to GITHUB_TOKEN)
+        required: false
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: write
+      packages: read
+    env:
+      NODE_AUTH_TOKEN: ${{ secrets.packages-token || github.token }}
+      GH_TOKEN: ${{ secrets.write-token || github.token }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.base-branch }}
+          token: ${{ secrets.write-token || github.token }}
+
+      - uses: actions/checkout@v7
+        with:
+          repository: ryanhelms/marketplace
+          path: _marketplace-tools
+          sparse-checkout: scripts/sync-ryanhelms-deps.mjs
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: ${{ inputs.node-version }}
+
+      - name: Check for newer @ryanhelms/* packages
+        id: check
+        run: |
+          node _marketplace-tools/scripts/sync-ryanhelms-deps.mjs \
+            --dirs "${{ inputs.dirs }}" \
+            --scope "${{ inputs.scope }}" \
+            --github-output "$GITHUB_OUTPUT"
+
+      - name: Refresh lockfiles and verify builds
+        if: steps.check.outputs.updated == 'true'
+        env:
+          TOUCHED_DIRS: ${{ steps.check.outputs.dirs }}
+          RUN_TESTS: ${{ inputs.run-tests }}
+        run: |
+          IFS=',' read -ra DIRS <<< "$TOUCHED_DIRS"
+          for dir in "${DIRS[@]}"; do
+            [ -f "$dir/package.json" ] || continue
+            echo "::group::install & verify $dir"
+            (
+              cd "$dir"
+              npm install --no-audit --no-fund
+              if [ "$RUN_TESTS" = "true" ]; then
+                npm run typecheck --if-present
+                npm test --if-present
+                npm run build --if-present
+              fi
+            )
+            echo "::endgroup::"
+          done
+
+      - name: Remove helper checkout
+        run: rm -rf _marketplace-tools
+
+      - name: Commit directly to base branch
+        if: steps.check.outputs.updated == 'true' && inputs.commit-mode == 'direct'
+        env:
+          SUMMARY: ${{ steps.check.outputs.summary }}
+          BASE_BRANCH: ${{ inputs.base-branch }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          if git diff --cached --quiet; then
+            echo "No tracked changes to commit."
+            exit 0
+          fi
+          git commit -m "chore(deps): sync @ryanhelms packages" -m "$SUMMARY"
+          git push origin "HEAD:${BASE_BRANCH}"
+
+      - name: Open or update pull request
+        if: steps.check.outputs.updated == 'true' && inputs.commit-mode != 'direct'
+        env:
+          SUMMARY: ${{ steps.check.outputs.summary }}
+          BASE_BRANCH: ${{ inputs.base-branch }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          BRANCH="chore/sync-ryanhelms-deps"
+          git checkout -B "$BRANCH"
+          git add -A
+          if git diff --cached --quiet; then
+            echo "No tracked changes to commit."
+            exit 0
+          fi
+          git commit -m "chore(deps): sync @ryanhelms packages" -m "$SUMMARY"
+          git push --force-with-lease origin "$BRANCH"
+          if ! gh pr list --head "$BRANCH" --state open --json number --jq 'length' | grep -qx '0'; then
+            echo "Existing open PR updated on $BRANCH."
+          else
+            gh pr create \
+              --base "$BASE_BRANCH" \
+              --head "$BRANCH" \
+              --title "chore(deps): sync @ryanhelms packages" \
+              --body "Automatically updates \`@ryanhelms/*\` packages to their latest published versions on GitHub Packages:\n\n- ${SUMMARY}"
+          fi
