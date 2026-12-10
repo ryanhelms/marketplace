@@ -77,7 +77,7 @@ export function registerCommands(on: On): void {
           changed === 0
             ? 'Nothing to refresh in the API knowledge.'
             : "Concepts that name a changed item may be out of date. Read any name from your build in the Mod Studio's API tab.",
-          'To refresh the community data, run node scripts/crawl.ts and then npm run capabilities in a modsmith checkout.',
+          'To refresh the community data in a modsmith checkout, run node scripts/crawl.ts, rebuild the API manifest if the build changed, then run npm run capabilities.',
           `(Asked modsmith's server as ${server}.)`,
         ].join('\n'),
       }
