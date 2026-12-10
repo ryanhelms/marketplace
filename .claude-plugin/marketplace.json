@@ -5,7 +5,7 @@
   },
   "metadata": {
     "description": "Public Claude Code plugins: agent messaging, local LLM routing, MCP App development and Claude Code mod development.",
-    "version": "1.7.0"
+    "version": "1.8.0"
   },
   "plugins": [
     {
