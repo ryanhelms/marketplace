@@ -7,6 +7,12 @@ All notable changes to this project are documented here. Versions follow
 
 ## [Unreleased]
 
+## [1.8.1] - 2026-12-10
+
+### Fixed
+
+- update marketplace metadata, remove stale go.work and plans, and pin gitleaks checksum (0151090)
+
 ## [1.8.0] - 2026-12-10
 
 ### Added
