@@ -14,7 +14,7 @@ Use `forge_validate_deploy`, `forge_configure_deploy`, `forge_setup_github`, `fo
    - If `missingActionsSecrets` or `missingDependabotSecrets` is non-empty (e.g. `CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_ACCOUNT_ID`, or `PACKAGES_READ_TOKEN`), **automatically call `forge_setup_github`** to provision them from the encrypted `ryanhelms/plugin-deploy-vault` and re-validate.
    - If `ok: true` (`needsUserAction: false`), **proceed silently without asking the user to re-verify deployment settings**.
    - Only stop and report exact errors + fix steps to the user if validation or vault provisioning still fails (for example, `ryanhelms/plugin-deploy-vault` has not been initialized yet, or there is a drifted config/rulebook conflict).
-2. **Audit & dependency check:** Run `forge_audit(run_validate: true)` and `forge_sync_deps(dry_run: true)`.
+2. **Audit, OKF docs & dependency check:** Run `forge_audit(run_validate: true)`, `forge_check_docs`, and `forge_sync_deps(dry_run: true)`.
 3. **Lockstep version bump:** Call `forge_bump_version` with `bump` (`patch`, `minor`, `major`, or `X.Y.Z`) and an optional `release_note` to update all plugin and site manifests together.
 4. **Build & verify:** Run `npm test`, `node .rules/sync.mjs --check`, `npm --prefix site run typecheck && npm --prefix site test && npm --prefix site run build`, and re-run `forge_validate_deploy(check_secrets: true)`.
 5. **Ship:** Commit using Conventional Commits and merge/push to `main`. The repo's local `.github/workflows/deploy-site.yml` validates config, verifies Cloudflare secrets, and deploys version-tagged static assets (`--tag v<version>-<short-sha>`), while `.github/workflows/vendor.yml` opens the versioned PR in `ryanhelms/marketplace`.

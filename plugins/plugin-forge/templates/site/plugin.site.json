@@ -1,9 +1,9 @@
 {
   "name": "plugin-site-template",
   "displayName": "Plugin Site Template",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "headline": "Ship versioned plugin sites on Cloudflare",
-  "summary": "React, Vite, @ryanhelms/ui, and shared rulebook rules wired for automated deploys.",
+  "summary": "React, Vite, @ryanhelms/ui, @ryanhelms/docs OKF 0.2 knowledge browser, and shared rulebook rules wired for automated deploys.",
   "marketplace": "ryanhelms/marketplace",
   "marketplaceAlias": "ryanhelms",
   "repository": "https://github.com/ryanhelms/plugin-site-template",
@@ -38,7 +38,12 @@
     {
       "kind": "design",
       "name": "@ryanhelms/ui",
-      "summary": "Helms tokens and React components synced from GitHub Packages."
+      "summary": "Helms tokens and shared atomic components (PluginSiteTemplate, SiteHeader, SiteFooter) synced from GitHub Packages."
+    },
+    {
+      "kind": "docs",
+      "name": "@ryanhelms/docs",
+      "summary": "OKF 0.2 knowledge browser with /docs/graph, ⌘K BM25 search, SHA-256 provenance, and /llms.txt endpoints."
     },
     {
       "kind": "rules",
@@ -66,6 +71,11 @@
     }
   ],
   "releases": [
+    {
+      "version": "0.2.0",
+      "date": "2026-12-10",
+      "summary": "Adopted @ryanhelms/ui@0.16.0 shared atomic template and @ryanhelms/docs OKF 0.2 knowledge browser with interactive graph, BM25 search, SHA-256 provenance, and loose-doc CI enforcement."
+    },
     {
       "version": "0.1.0",
       "date": "2026-12-10",

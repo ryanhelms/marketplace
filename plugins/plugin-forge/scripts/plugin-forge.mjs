@@ -5,6 +5,7 @@ import { bumpVersion } from '../lib/version.mjs';
 import { auditPlugin, deployPlan } from '../lib/audit.mjs';
 import { syncDeps, syncRules } from '../lib/sync.mjs';
 import { configureRepoDeploy, setupRepoGithub, validateRepoDeploy } from '../lib/deploy.mjs';
+import { checkDocs, initDocs } from '../lib/docs.mjs';
 import { serveMcp } from '../lib/mcp.mjs';
 
 function parseArgs(argv) {
@@ -53,6 +54,8 @@ function usage() {
       '  plugin-forge audit [--repo <dir>] [--validate] [--check-secrets]',
       '  plugin-forge sync-rules [--repo <dir>] [--check] [--fetch]',
       '  plugin-forge sync-deps [--repo <dir>] [--dirs ".,site"] [--dry-run]',
+      '  plugin-forge init-docs [--repo <dir>] [--name <slug>] [--domain <host>] [--overwrite] [--dry-run]',
+      '  plugin-forge check-docs [--repo <dir>] [--docs-root <path>]',
       '  plugin-forge deploy-plan [--repo <dir>] [--check-secrets]',
       '',
     ].join('\n'),
@@ -171,6 +174,26 @@ if (!cmd || cmd === 'help' || cmd === '--help') {
       repoDir: flags.repo || positionals[0] || process.cwd(),
       dirs,
       dryRun: Boolean(flags['dry-run']),
+    }),
+  );
+} else if (cmd === 'init-docs') {
+  out(
+    initDocs({
+      repoDir: flags.repo || positionals[0] || process.cwd(),
+      name: flags.name,
+      displayName: flags['display-name'],
+      description: flags.description,
+      customDomain: flags.domain ?? flags['custom-domain'],
+      docsRoot: flags['docs-root'] || 'docs',
+      overwrite: Boolean(flags.overwrite),
+      dryRun: Boolean(flags['dry-run']),
+    }),
+  );
+} else if (cmd === 'check-docs') {
+  out(
+    checkDocs({
+      repoDir: flags.repo || positionals[0] || process.cwd(),
+      docsRoot: flags['docs-root'],
     }),
   );
 } else if (cmd === 'deploy-plan') {

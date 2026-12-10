@@ -5,8 +5,9 @@ import { bumpVersion } from './version.mjs';
 import { auditPlugin, deployPlan } from './audit.mjs';
 import { syncDeps, syncRules } from './sync.mjs';
 import { configureRepoDeploy, setupRepoGithub, validateRepoDeploy } from './deploy.mjs';
+import { checkDocs, initDocs } from './docs.mjs';
 
-const SERVER_INFO = { name: 'plugin-forge', version: '0.3.0' };
+const SERVER_INFO = { name: 'plugin-forge', version: '0.4.0' };
 const PROTOCOL_VERSION = '2025-06-18';
 
 export const TOOLS = [
@@ -161,6 +162,36 @@ export const TOOLS = [
       },
     },
   },
+  {
+    name: 'forge_init_docs',
+    description:
+      'Initialize a canonical OKF 0.2 docs/ bundle (index.md, log.md, getting-started/) compatible with @ryanhelms/docs without moving or altering protected plugin runtime assets.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        repo_dir: { type: 'string', description: 'Plugin repository directory (defaults to cwd).' },
+        name: { type: 'string', description: 'Optional plugin slug override.' },
+        display_name: { type: 'string', description: 'Optional display name override.' },
+        description: { type: 'string', description: 'Optional plugin summary.' },
+        custom_domain: { type: 'string', description: 'Optional deployed custom domain (e.g. my-plugin.helms.ai).' },
+        docs_root: { type: 'string', description: 'Relative docs root (default: "docs").' },
+        overwrite: { type: 'boolean', description: 'Overwrite existing OKF docs files (default: false).' },
+        dry_run: { type: 'boolean', description: 'Preview files without writing.' },
+      },
+    },
+  },
+  {
+    name: 'forge_check_docs',
+    description:
+      'Validate canonical OKF 0.2 docs/ conformance (and mounted OKF knowledge bases) plus enforce the vendor.json-aware loose-documentation hygiene gate.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        repo_dir: { type: 'string', description: 'Plugin repository directory (defaults to cwd).' },
+        docs_root: { type: 'string', description: 'Optional docs root override.' },
+      },
+    },
+  },
 ];
 
 export function executeTool(name, args = {}) {
@@ -244,6 +275,22 @@ export function executeTool(name, args = {}) {
       return deployPlan({
         repoDir: cwd,
         checkSecrets: Boolean(args.check_secrets),
+      });
+    case 'forge_init_docs':
+      return initDocs({
+        repoDir: cwd,
+        name: args.name,
+        displayName: args.display_name,
+        description: args.description,
+        customDomain: args.custom_domain,
+        docsRoot: args.docs_root || 'docs',
+        overwrite: Boolean(args.overwrite),
+        dryRun: Boolean(args.dry_run),
+      });
+    case 'forge_check_docs':
+      return checkDocs({
+        repoDir: cwd,
+        docsRoot: args.docs_root,
       });
     default:
       throw new Error(`Unknown tool "${name}"`);

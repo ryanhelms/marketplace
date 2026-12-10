@@ -1,6 +1,8 @@
 # plugin-forge
 
-End-to-end plugin development, self-contained Cloudflare website templating, shared rulebook sync, and autonomous pre-deploy validation toolkit for **`ryanhelms/marketplace`** (Claude Code, OpenAI Codex, and Google Antigravity).
+End-to-end plugin development, self-contained Cloudflare website templating, OKF 0.2 documentation tooling, shared rulebook sync, and autonomous pre-deploy validation toolkit for **`ryanhelms/marketplace`** (Claude Code, OpenAI Codex, and Google Antigravity).
+
+**Documentation:** [plugin-forge.helms.ai/docs](https://plugin-forge.helms.ai/docs) · [Knowledge Graph](https://plugin-forge.helms.ai/docs/graph) · [`/llms.txt`](https://plugin-forge.helms.ai/llms.txt)
 
 ## Install
 
