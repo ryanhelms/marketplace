@@ -1,0 +1,246 @@
+// Zero-dependency JSON-RPC 2.0 stdio MCP server for plugin-forge.
+import { createInterface } from 'node:readline';
+import { addSite, initPlugin } from './scaffold.mjs';
+import { bumpVersion } from './version.mjs';
+import { auditPlugin, deployPlan } from './audit.mjs';
+import { syncDeps, syncRules } from './sync.mjs';
+
+const SERVER_INFO = { name: 'plugin-forge', version: '0.1.0' };
+const PROTOCOL_VERSION = '2025-06-18';
+
+export const TOOLS = [
+  {
+    name: 'forge_init_plugin',
+    description:
+      'Scaffold a new multi-harness plugin repository (Claude Code, Codex, Antigravity) with vendor.json, CI/release workflows, an optional versioned React+Vite Cloudflare static website built on @ryanhelms/tokens and @ryanhelms/ui, and preinstalled rulebook synced to ryanhelms/plugin-rulebook-hub.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        target_dir: { type: 'string', description: 'Target directory path for the new plugin repo.' },
+        name: { type: 'string', description: 'Lowercase kebab-case plugin name.' },
+        display_name: { type: 'string', description: 'Human-readable display name.' },
+        description: { type: 'string', description: 'One- or two-sentence description.' },
+        author: { type: 'string', description: 'GitHub owner/author (default: ryanhelms).' },
+        custom_domain: { type: 'string', description: 'Optional Cloudflare custom domain (e.g. my-plugin.helms.ai).' },
+        with_site: { type: 'boolean', description: 'Include React+Vite Cloudflare static website at site/ (default: true).' },
+        with_rulebook: { type: 'boolean', description: 'Preinstall rulebook subscribed to plugin-rulebook-hub (default: true).' },
+        dry_run: { type: 'boolean', description: 'Preview files without writing.' },
+      },
+      required: ['target_dir', 'name'],
+    },
+  },
+  {
+    name: 'forge_add_site',
+    description:
+      'Add a versioned React+Vite Cloudflare Workers Static Assets website (site/) built on @ryanhelms/tokens and @ryanhelms/ui to an existing plugin repository, auto-populating plugin.site.json from .claude-plugin/plugin.json and wiring release/dep-sync workflows and rulebook.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        repo_dir: { type: 'string', description: 'Plugin repository directory (defaults to current working directory).' },
+        custom_domain: { type: 'string', description: 'Optional Cloudflare custom domain (e.g. rulebook.helms.ai).' },
+        worker_name: { type: 'string', description: 'Optional Cloudflare Worker name override.' },
+        overwrite: { type: 'boolean', description: 'Overwrite existing site files (default: false).' },
+        with_rulebook: { type: 'boolean', description: 'Subscribe/sync plugin-rulebook-hub rules (default: true).' },
+        dry_run: { type: 'boolean', description: 'Preview without writing.' },
+      },
+    },
+  },
+  {
+    name: 'forge_bump_version',
+    description:
+      'Bump SemVer in lockstep across .claude-plugin/plugin.json, .codex-plugin/plugin.json, .antigravity-plugin/plugin.json, package.json, site/package.json, and site/plugin.site.json.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        repo_dir: { type: 'string', description: 'Plugin repository directory (defaults to cwd).' },
+        bump: { type: 'string', description: 'patch | minor | major | explicit X.Y.Z semver.' },
+        release_note: { type: 'string', description: 'Optional release ledger note to prepend in site/plugin.site.json.' },
+        dry_run: { type: 'boolean', description: 'Preview without modifying files.' },
+      },
+      required: ['bump'],
+    },
+  },
+  {
+    name: 'forge_audit',
+    description:
+      'Audit a plugin repository for manifest version parity, vendor.json hygiene, README install instructions, rulebook hub sync, @ryanhelms/tokens + @ryanhelms/ui site setup, wrangler.jsonc safety, GitHub workflows, and optional strict claude plugin validate.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        repo_dir: { type: 'string', description: 'Plugin repository directory (defaults to cwd).' },
+        run_validate: { type: 'boolean', description: 'Also execute claude plugin validate --strict . (default: false).' },
+      },
+    },
+  },
+  {
+    name: 'forge_sync_rules',
+    description:
+      'Check or synchronize canonical .rules/ projections (and optionally fetch updates from ryanhelms/plugin-rulebook-hub).',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        repo_dir: { type: 'string', description: 'Repository directory (defaults to cwd).' },
+        check: { type: 'boolean', description: 'Check drift without writing files.' },
+        fetch: { type: 'boolean', description: 'Fetch latest upstream commits from plugin-rulebook-hub before syncing.' },
+      },
+    },
+  },
+  {
+    name: 'forge_sync_deps',
+    description:
+      'Check or update @ryanhelms/* org npm dependencies (@ryanhelms/tokens, @ryanhelms/ui, @ryanhelms/okf, @ryanhelms/mcp-kit) in package.json and site/package.json to their latest GitHub Packages versions.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        repo_dir: { type: 'string', description: 'Repository directory (defaults to cwd).' },
+        dirs: { type: 'array', items: { type: 'string' }, description: 'Relative directories to scan (default: [".", "site"]).' },
+        dry_run: { type: 'boolean', description: 'Report available updates without modifying package.json.' },
+      },
+    },
+  },
+  {
+    name: 'forge_deploy_plan',
+    description:
+      'Inspect git branch/status, audit findings, and required secrets to return a concrete deployment plan for shipping a plugin to ryanhelms/marketplace and Cloudflare.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        repo_dir: { type: 'string', description: 'Plugin repository directory (defaults to cwd).' },
+      },
+    },
+  },
+];
+
+export function executeTool(name, args = {}) {
+  const cwd = args.repo_dir || process.cwd();
+  switch (name) {
+    case 'forge_init_plugin':
+      return initPlugin({
+        targetDir: args.target_dir,
+        name: args.name,
+        displayName: args.display_name,
+        description: args.description,
+        author: args.author,
+        customDomain: args.custom_domain,
+        withSite: args.with_site ?? true,
+        withRulebook: args.with_rulebook ?? true,
+        dryRun: Boolean(args.dry_run),
+      });
+    case 'forge_add_site':
+      return addSite({
+        repoDir: cwd,
+        customDomain: args.custom_domain || '',
+        workerName: args.worker_name || '',
+        overwrite: Boolean(args.overwrite),
+        withRulebook: args.with_rulebook ?? true,
+        dryRun: Boolean(args.dry_run),
+      });
+    case 'forge_bump_version':
+      return bumpVersion({
+        repoDir: cwd,
+        bump: args.bump,
+        releaseNote: args.release_note || '',
+        dryRun: Boolean(args.dry_run),
+      });
+    case 'forge_audit':
+      return auditPlugin({
+        repoDir: cwd,
+        runValidate: Boolean(args.run_validate),
+      });
+    case 'forge_sync_rules':
+      return syncRules({
+        repoDir: cwd,
+        check: Boolean(args.check),
+        fetch: Boolean(args.fetch),
+      });
+    case 'forge_sync_deps':
+      return syncDeps({
+        repoDir: cwd,
+        dirs: Array.isArray(args.dirs) && args.dirs.length > 0 ? args.dirs : ['.', 'site'],
+        dryRun: Boolean(args.dry_run),
+      });
+    case 'forge_deploy_plan':
+      return deployPlan({ repoDir: cwd });
+    default:
+      throw new Error(`Unknown tool "${name}"`);
+  }
+}
+
+export function handleJsonRpcMessage(msg) {
+  if (!msg || typeof msg !== 'object') return null;
+  const { id, method, params } = msg;
+  if (method === 'notifications/initialized' || method === 'notifications/cancelled') return null;
+
+  if (method === 'initialize') {
+    return {
+      jsonrpc: '2.0',
+      id,
+      result: {
+        protocolVersion: params?.protocolVersion || PROTOCOL_VERSION,
+        capabilities: { tools: {} },
+        serverInfo: SERVER_INFO,
+      },
+    };
+  }
+
+  if (method === 'ping') {
+    return { jsonrpc: '2.0', id, result: {} };
+  }
+
+  if (method === 'tools/list') {
+    return { jsonrpc: '2.0', id, result: { tools: TOOLS } };
+  }
+
+  if (method === 'tools/call') {
+    try {
+      const output = executeTool(params?.name, params?.arguments ?? {});
+      return {
+        jsonrpc: '2.0',
+        id,
+        result: {
+          content: [{ type: 'text', text: JSON.stringify(output, null, 2) }],
+          isError: output?.ok === false,
+        },
+      };
+    } catch (err) {
+      return {
+        jsonrpc: '2.0',
+        id,
+        result: {
+          content: [{ type: 'text', text: JSON.stringify({ ok: false, error: err.message }, null, 2) }],
+          isError: true,
+        },
+      };
+    }
+  }
+
+  if (id !== undefined) {
+    return {
+      jsonrpc: '2.0',
+      id,
+      error: { code: -32601, message: `Method not found: ${method}` },
+    };
+  }
+  return null;
+}
+
+export function serveMcp() {
+  const rl = createInterface({ input: process.stdin, crlfDelay: Infinity });
+  rl.on('line', (line) => {
+    const trimmed = line.trim();
+    if (!trimmed) return;
+    let parsed;
+    try {
+      parsed = JSON.parse(trimmed);
+    } catch {
+      process.stdout.write(
+        `${JSON.stringify({ jsonrpc: '2.0', id: null, error: { code: -32700, message: 'Parse error' } })}\n`,
+      );
+      return;
+    }
+    const response = handleJsonRpcMessage(parsed);
+    if (response) {
+      process.stdout.write(`${JSON.stringify(response)}\n`);
+    }
+  });
+}

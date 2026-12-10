@@ -4,7 +4,7 @@
     "name": "ryanhelms"
   },
   "metadata": {
-    "description": "Public multi-harness plugins: agent messaging, session coordination, local LLM routing, MCP App development, Claude Code mod development, and cross-harness rules management.",
+    "description": "Public multi-harness plugins: agent messaging, session coordination, local LLM routing, MCP App development, Claude Code mod development, plugin scaffolding & Cloudflare deployment, and cross-harness rules management.",
     "version": "1.10.0"
   },
   "plugins": [
@@ -37,6 +37,11 @@
       "name": "rulebook",
       "source": "./plugins/rulebook",
       "description": "Canonical cross-harness rules manager for Claude Code, OpenAI Codex, and Google Antigravity. Supports project (.rules/) and global (~/.config/rulebook/) installations, optional centralized rulebook hub repositories with pack subscriptions and auto-commit storage, zero-double-loading native projections, and bundled per-provider rules and plugin reference docs served via MCP."
+    },
+    {
+      "name": "plugin-forge",
+      "source": "./plugins/plugin-forge",
+      "description": "End-to-end plugin development and deployment toolkit for ryanhelms/marketplace: scaffold multi-harness plugins (Claude Code, Codex, Antigravity), add versioned React+Vite Cloudflare static websites built on @ryanhelms/tokens and @ryanhelms/ui, sync shared rules from ryanhelms/plugin-rulebook-hub, bump versions in lockstep, audit readiness, and automate marketplace + Cloudflare deploys on push to main."
     }
   ]
 }

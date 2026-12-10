@@ -1,0 +1,23 @@
+{
+  "name": "plugin-forge",
+  "description": "End-to-end plugin development and deployment toolkit for ryanhelms/marketplace: scaffold multi-harness plugins (Claude Code, Codex, Antigravity), add versioned React+Vite Cloudflare static websites built on @ryanhelms/tokens and @ryanhelms/ui, sync shared rules from ryanhelms/plugin-rulebook-hub, bump versions in lockstep, audit readiness, and automate marketplace + Cloudflare deploys on push to main.",
+  "author": {
+    "name": "ryanhelms"
+  },
+  "repository": "https://github.com/ryanhelms/plugin-forge",
+  "homepage": "https://github.com/ryanhelms/plugin-forge",
+  "license": "MIT",
+  "keywords": [
+    "plugin-development",
+    "marketplace",
+    "cloudflare",
+    "vite",
+    "react",
+    "rulebook",
+    "scaffolding",
+    "deployment",
+    "mcp"
+  ],
+  "skills": "./skills/",
+  "mcpServers": "./.mcp.json"
+}

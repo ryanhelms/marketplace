@@ -1,0 +1,17 @@
+{
+  "name": "plugin-forge",
+  "displayName": "Plugin Forge",
+  "version": "0.1.0",
+  "description": "End-to-end plugin development and deployment toolkit for ryanhelms/marketplace: scaffold multi-harness plugins, versioned React+Vite Cloudflare static websites on @ryanhelms/tokens and @ryanhelms/ui, synced plugin-rulebook-hub rules, lockstep versioning, and automated deploys.",
+  "author": "ryanhelms",
+  "repository": "https://github.com/ryanhelms/plugin-forge",
+  "homepage": "https://github.com/ryanhelms/plugin-forge",
+  "skills": [
+    "./skills"
+  ],
+  "suggestedPrompts": [
+    "Scaffold a new multi-harness marketplace plugin with a Cloudflare static website and synced rulebook hub",
+    "Add a versioned React+Vite Cloudflare website to this plugin repository",
+    "Audit this plugin repo for marketplace vendoring, rulebook drift, and Cloudflare deployment readiness"
+  ]
+}

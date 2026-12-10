@@ -1,0 +1,817 @@
+// Scaffolding engine for multi-harness marketplace plugins, React+Vite Cloudflare static websites,
+// GitHub Actions release/dep-sync workflows, and shared plugin-rulebook-hub subscriptions.
+import { execFileSync } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+export const PLUGIN_ROOT = fileURLToPath(new URL('..', import.meta.url));
+export const BUNDLED_SITE_TEMPLATE = path.join(PLUGIN_ROOT, 'templates', 'site');
+export const DEFAULT_MARKETPLACE = 'ryanhelms/marketplace';
+export const DEFAULT_MARKETPLACE_ALIAS = 'ryanhelms';
+export const DEFAULT_RULEBOOK_HUB = 'plugin-rulebook-hub';
+export const DEFAULT_RULEBOOK_REMOTE = 'https://github.com/ryanhelms/plugin-rulebook-hub.git';
+
+function sanitizeSlug(name) {
+  const clean = String(name ?? '')
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9-]+/g, '-')
+    .replace(/^-+|-+$/g, '');
+  if (!clean) throw new Error('Plugin name must be lowercase kebab-case (a-z, 0-9, -)');
+  return clean;
+}
+
+function toDisplayName(slug) {
+  return slug
+    .split('-')
+    .filter(Boolean)
+    .map((w) => w[0].toUpperCase() + w.slice(1))
+    .join(' ');
+}
+
+function writeText(filePath, content, dryRun, written) {
+  written.push(filePath);
+  if (dryRun) return;
+  fs.mkdirSync(path.dirname(filePath), { recursive: true });
+  fs.writeFileSync(filePath, content, 'utf8');
+}
+
+function writeJson(filePath, data, dryRun, written) {
+  writeText(filePath, `${JSON.stringify(data, null, 2)}\n`, dryRun, written);
+}
+
+function copyDirFiltered(srcDir, dstDir, dryRun, written, overwrite = false) {
+  for (const ent of fs.readdirSync(srcDir, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
+    const src = path.join(srcDir, ent.name);
+    const dst = path.join(dstDir, ent.name);
+    if (ent.isDirectory()) {
+      copyDirFiltered(src, dst, dryRun, written, overwrite);
+    } else if (ent.isFile()) {
+      if (!overwrite && fs.existsSync(dst)) continue;
+      written.push(dst);
+      if (!dryRun) {
+        fs.mkdirSync(path.dirname(dst), { recursive: true });
+        fs.copyFileSync(src, dst);
+      }
+    }
+  }
+}
+
+export function locateRulebookCli(env = process.env) {
+  const home = os.homedir();
+  const candidates = [
+    env.RULEBOOK_PLUGIN_ROOT && path.join(env.RULEBOOK_PLUGIN_ROOT, 'scripts', 'rulebook.mjs'),
+    path.join(home, 'GitHub', 'ryanhelms', 'rulebook', 'scripts', 'rulebook.mjs'),
+    path.join(home, '.gemini', 'config', 'plugins', 'rulebook', 'scripts', 'rulebook.mjs'),
+    path.join(home, '.claude', 'plugins', 'marketplaces', 'ryanhelms', 'plugins', 'rulebook', 'scripts', 'rulebook.mjs'),
+  ].filter(Boolean);
+  for (const c of candidates) {
+    if (fs.existsSync(c)) return c;
+  }
+  return null;
+}
+
+function discoverPluginCapabilities(repoDir) {
+  const caps = [];
+  const skillsDir = path.join(repoDir, 'skills');
+  if (fs.existsSync(skillsDir)) {
+    for (const ent of fs.readdirSync(skillsDir, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
+      if (!ent.isDirectory()) continue;
+      const skillMd = path.join(skillsDir, ent.name, 'SKILL.md');
+      if (!fs.existsSync(skillMd)) continue;
+      const raw = fs.readFileSync(skillMd, 'utf8');
+      const descMatch = raw.match(/^description:\s*["']?([^\n"']+)["']?/m);
+      caps.push({
+        kind: 'skill',
+        name: ent.name,
+        summary: (descMatch?.[1] || `Skill ${ent.name}`).slice(0, 110),
+      });
+    }
+  }
+
+  const commandsDir = path.join(repoDir, 'commands');
+  if (fs.existsSync(commandsDir)) {
+    for (const ent of fs.readdirSync(commandsDir).filter((f) => f.endsWith('.md')).sort()) {
+      const raw = fs.readFileSync(path.join(commandsDir, ent), 'utf8');
+      const descMatch = raw.match(/^description:\s*["']?([^\n"']+)["']?/m);
+      caps.push({
+        kind: 'command',
+        name: `/${ent.replace(/\.md$/, '')}`,
+        summary: (descMatch?.[1] || `Slash command /${ent.replace(/\.md$/, '')}`).slice(0, 110),
+      });
+    }
+  }
+
+  const mcpFile = path.join(repoDir, '.mcp.json');
+  if (fs.existsSync(mcpFile)) {
+    try {
+      const mcp = JSON.parse(fs.readFileSync(mcpFile, 'utf8'));
+      for (const serverName of Object.keys(mcp.mcpServers ?? {})) {
+        caps.push({
+          kind: 'mcp',
+          name: serverName,
+          summary: `Stdio MCP server exposing ${serverName} tools and automation.`,
+        });
+      }
+    } catch {
+      // ignore invalid json
+    }
+  }
+
+  if (caps.length === 0) {
+    caps.push({
+      kind: 'plugin',
+      name: path.basename(repoDir),
+      summary: 'Multi-harness plugin published to ryanhelms/marketplace.',
+    });
+  }
+  return caps;
+}
+
+function renderReleaseWorkflow({ customDomain, withSite }) {
+  const domainLine = customDomain ? `\n      custom-domain: ${customDomain}` : '';
+  return `# On push to main: vendor into ryanhelms/marketplace when version changes,
+# and deploy the versioned Cloudflare Workers Static Assets site when site/ exists.
+name: release
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  packages: read
+
+jobs:
+  release:
+    uses: ryanhelms/marketplace/.github/workflows/release-plugin.yml@main
+    with:
+      plugin-path: .
+      site-path: site
+      site-enabled: ${withSite ? 'true' : 'false'}${domainLine}
+    secrets:
+      app-private-key: \${{ secrets.APP_PRIVATE_KEY }}
+      cloudflare-api-token: \${{ secrets.CLOUDFLARE_API_TOKEN }}
+      cloudflare-account-id: \${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+      packages-token: \${{ secrets.PACKAGES_READ_TOKEN }}
+`;
+}
+
+function renderSyncDepsWorkflow({ dirs = '.,site', commitMode = 'pr' }) {
+  return `# Automatically updates @ryanhelms/* org packages (@ryanhelms/tokens, @ryanhelms/ui, etc.)
+# when ryanhelms/marketplace-source publishes a new version or on daily schedule.
+name: sync-ryanhelms-deps
+
+on:
+  repository_dispatch:
+    types: [ryanhelms-package-published]
+  schedule:
+    - cron: "0 7 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pull-requests: write
+  packages: read
+
+concurrency:
+  group: sync-ryanhelms-deps
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    uses: ryanhelms/marketplace/.github/workflows/sync-ryanhelms-deps.yml@main
+    with:
+      dirs: "${dirs}"
+      scope: "@ryanhelms"
+      commit-mode: ${commitMode}
+      base-branch: main
+    secrets:
+      packages-token: \${{ secrets.PACKAGES_READ_TOKEN }}
+      write-token: \${{ secrets.GITHUB_TOKEN }}
+`;
+}
+
+function renderDependabotYml({ withSite }) {
+  const siteBlock = withSite
+    ? `  - package-ecosystem: npm
+    directory: /site
+    registries:
+      - github-packages
+    schedule:
+      interval: daily
+    groups:
+      ryanhelms-packages:
+        patterns:
+          - "@ryanhelms/*"
+    commit-message:
+      prefix: "chore(deps)"
+`
+    : '';
+  return `version: 2
+registries:
+  github-packages:
+    type: npm-registry
+    url: https://npm.pkg.github.com
+    replaces-base: false
+    token: \${{secrets.PACKAGES_READ_TOKEN}}
+updates:
+  - package-ecosystem: npm
+    directory: /
+    registries:
+      - github-packages
+    schedule:
+      interval: daily
+    groups:
+      ryanhelms-packages:
+        patterns:
+          - "@ryanhelms/*"
+    commit-message:
+      prefix: "chore(deps)"
+${siteBlock}`;
+}
+
+function renderCiWorkflow({ withSite }) {
+  const siteJob = withSite
+    ? `
+  site-check:
+    uses: ryanhelms/marketplace/.github/workflows/deploy-site.yml@main
+    with:
+      site-path: site
+      plugin-path: .
+      dry-run: true
+      check-rulebook: true
+    secrets:
+      packages-token: \${{ secrets.PACKAGES_READ_TOKEN }}
+`
+    : '';
+  return `name: ci
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+  packages: read
+
+concurrency:
+  group: ci-\${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  plugin:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "24"
+      - name: Manifest versions agree
+        run: |
+          node -e '
+            const fs = require("node:fs");
+            const files = [
+              ".claude-plugin/plugin.json",
+              ".codex-plugin/plugin.json",
+              ".antigravity-plugin/plugin.json",
+              "package.json",
+              "site/package.json",
+              "site/plugin.site.json",
+            ].filter((f) => fs.existsSync(f));
+            const versions = new Map(files.map((f) => [f, JSON.parse(fs.readFileSync(f, "utf8")).version]));
+            const unique = new Set(versions.values());
+            if (unique.size !== 1 || unique.has(undefined)) {
+              console.error("Manifest versions disagree:", Object.fromEntries(versions));
+              process.exit(1);
+            }
+          '
+      - name: Check rulebook projections
+        run: |
+          if [ -f .rules/sync.mjs ]; then node .rules/sync.mjs --check; fi
+      - run: npm test --if-present
+      - run: npm install -g @anthropic-ai/claude-code@2.1.339
+      - name: Strict-validate vendor.json output
+        run: |
+          node -e '
+            const fs = require("node:fs");
+            const os = require("node:os");
+            const path = require("node:path");
+            const { execFileSync } = require("node:child_process");
+            const v = JSON.parse(fs.readFileSync("vendor.json", "utf8"));
+            const stage = fs.mkdtempSync(path.join(os.tmpdir(), "plugin-validate-"));
+            try {
+              for (const rel of v.output || []) {
+                if (fs.existsSync(rel)) fs.cpSync(rel, path.join(stage, rel), { recursive: true });
+              }
+              execFileSync("claude", ["plugin", "validate", "--strict", stage], { stdio: "inherit" });
+            } finally {
+              fs.rmSync(stage, { recursive: true, force: true });
+            }
+          '
+${siteJob}`;
+}
+
+export function wireRulebook(repoDir, { pack = 'plugin-full', dryRun = false, env = process.env } = {}) {
+  const absRepo = path.resolve(repoDir);
+  if (dryRun) {
+    return { ok: true, dryRun: true, pack, hub: DEFAULT_RULEBOOK_HUB, mode: 'dry-run' };
+  }
+  const cli = locateRulebookCli(env);
+  if (cli) {
+    try {
+      execFileSync(
+        process.execPath,
+        [cli, 'init', '--repo', absRepo, '--harnesses', 'claude,codex,antigravity', '--embed-sync'],
+        { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], env },
+      );
+      execFileSync(
+        process.execPath,
+        [
+          cli,
+          'hub',
+          'subscribe',
+          '--repo',
+          absRepo,
+          '--hub',
+          DEFAULT_RULEBOOK_HUB,
+          '--remote',
+          DEFAULT_RULEBOOK_REMOTE,
+          '--packs',
+          pack,
+        ],
+        { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], env },
+      );
+      const starterCore = path.join(absRepo, '.rules', 'core.md');
+      if (fs.existsSync(starterCore)) fs.unlinkSync(starterCore);
+      execFileSync(process.execPath, [path.join(absRepo, '.rules', 'sync.mjs')], {
+        cwd: absRepo,
+        encoding: 'utf8',
+        stdio: ['ignore', 'pipe', 'pipe'],
+        env,
+      });
+      return { ok: true, synced: true, cli, hub: DEFAULT_RULEBOOK_HUB, pack };
+    } catch (err) {
+      return {
+        ok: false,
+        synced: false,
+        hub: DEFAULT_RULEBOOK_HUB,
+        pack,
+        warning: err.stderr ? String(err.stderr).trim() : err.message,
+      };
+    }
+  }
+
+  // Offline/portable fallback when rulebook CLI is not installed yet: write portable .rules/config.json
+  const configPath = path.join(absRepo, '.rules', 'config.json');
+  fs.mkdirSync(path.dirname(configPath), { recursive: true });
+  fs.writeFileSync(
+    configPath,
+    `${JSON.stringify(
+      {
+        version: 2,
+        initialized: true,
+        scope: 'project',
+        harnesses: ['claude', 'codex', 'antigravity'],
+        agentsMdMode: 'generated',
+        claudeOnDemand: 'skill',
+        claudeManual: 'skill',
+        codexIndex: true,
+        hub: {
+          enabled: true,
+          name: DEFAULT_RULEBOOK_HUB,
+          remote: DEFAULT_RULEBOOK_REMOTE,
+          packs: [pack],
+          include: [],
+          exclude: [],
+        },
+      },
+      null,
+      2,
+    )}\n`,
+    'utf8',
+  );
+  return {
+    ok: true,
+    synced: false,
+    hub: DEFAULT_RULEBOOK_HUB,
+    pack,
+    note: 'Wrote portable .rules/config.json. Run rulebook hub sync to materialize hub rules and projections.',
+  };
+}
+
+export function addSite({
+  repoDir,
+  customDomain = '',
+  workerName = '',
+  templateSource = BUNDLED_SITE_TEMPLATE,
+  overwrite = false,
+  withRulebook = true,
+  dryRun = false,
+  env = process.env,
+}) {
+  const absRepo = path.resolve(repoDir);
+  const manifestPath = path.join(absRepo, '.claude-plugin', 'plugin.json');
+  const manifest = fs.existsSync(manifestPath)
+    ? JSON.parse(fs.readFileSync(manifestPath, 'utf8'))
+    : {};
+
+  const slug = sanitizeSlug(manifest.name || path.basename(absRepo));
+  const displayName = manifest.displayName || toDisplayName(slug);
+  const version = manifest.version || '0.1.0';
+  const description = manifest.description || `${displayName} plugin for ryanhelms/marketplace.`;
+  const repository =
+    typeof manifest.repository === 'string'
+      ? manifest.repository
+      : manifest.repository?.url || `https://github.com/ryanhelms/${slug}`;
+  const license = manifest.license || 'MIT';
+  const siteDir = path.join(absRepo, 'site');
+  const resolvedWorker = workerName || `${slug}-site`;
+
+  const written = [];
+  copyDirFiltered(templateSource, siteDir, dryRun, written, overwrite);
+
+  // Customize site/package.json
+  const sitePkgPath = path.join(siteDir, 'package.json');
+  const templatePkg = JSON.parse(fs.readFileSync(path.join(templateSource, 'package.json'), 'utf8'));
+  templatePkg.name = `${slug}-site`;
+  templatePkg.version = version;
+  writeJson(sitePkgPath, templatePkg, dryRun, written);
+
+  // Customize site/wrangler.jsonc (never hardcoding account_id)
+  const routesBlock = customDomain
+    ? `,\n  "routes": [{ "pattern": "${customDomain}", "custom_domain": true }]`
+    : '';
+  writeText(
+    path.join(siteDir, 'wrangler.jsonc'),
+    `{
+  // Cloudflare Workers Static Assets configuration for ${slug}.
+  // Keep account_id out of public repos: CI injects CLOUDFLARE_ACCOUNT_ID via secrets.
+  "name": "${resolvedWorker}",
+  "compatibility_date": "2026-11-01",
+  "assets": {
+    "directory": "./dist",
+    "html_handling": "auto-trailing-slash",
+    "not_found_handling": "404-page"
+  }${routesBlock},
+  "observability": {
+    "enabled": true
+  }
+}
+`,
+    dryRun,
+    written,
+  );
+
+  // Customize site/index.html title & description
+  const templateHtml = fs.readFileSync(path.join(templateSource, 'index.html'), 'utf8');
+  const customHtml = templateHtml
+    .replace(/<title>[^<]*<\/title>/, `<title>${displayName}</title>`)
+    .replace(/content="[^"]*"/, `content="${description.replace(/"/g, '&quot;').slice(0, 160)}"`);
+  writeText(path.join(siteDir, 'index.html'), customHtml, dryRun, written);
+
+  // Auto-populate site/plugin.site.json from actual plugin manifest & discovered skills/MCP/commands
+  const capabilities = discoverPluginCapabilities(absRepo);
+  const today = new Date().toISOString().slice(0, 10);
+  const siteConfig = {
+    name: slug,
+    displayName,
+    version,
+    headline: `${displayName} for agent harnesses`,
+    summary: description.length > 110 ? `${description.slice(0, 107).trimEnd()}...` : description,
+    marketplace: DEFAULT_MARKETPLACE,
+    marketplaceAlias: DEFAULT_MARKETPLACE_ALIAS,
+    repository,
+    license,
+    customDomain,
+    harnesses: [
+      {
+        id: 'claude',
+        label: 'Claude Code',
+        command: `/plugin install ${slug} --marketplace ${DEFAULT_MARKETPLACE}`,
+        note: 'Restart Claude Code after install.',
+      },
+      {
+        id: 'codex',
+        label: 'OpenAI Codex',
+        command: `codex plugin marketplace add https://github.com/${DEFAULT_MARKETPLACE}`,
+        note: `Enable ${slug}@${DEFAULT_MARKETPLACE_ALIAS} in /plugins.`,
+      },
+      {
+        id: 'antigravity',
+        label: 'Google Antigravity',
+        command: `cp -R plugins/${slug} ~/.gemini/config/plugins/${slug}`,
+        note: 'Ships native Antigravity plugin and MCP manifests.',
+      },
+    ],
+    capabilities,
+    quickstart: [
+      {
+        title: 'Install website packages from GitHub Packages',
+        command: 'NODE_AUTH_TOKEN=$(gh auth token) npm --prefix site install',
+      },
+      {
+        title: 'Preview the plugin site locally',
+        command: 'npm --prefix site run dev',
+      },
+      {
+        title: 'Verify types, tests, rules, and versioned build',
+        command: 'npm --prefix site run typecheck && npm --prefix site test && npm --prefix site run build',
+      },
+    ],
+    releases: [
+      {
+        version,
+        date: today,
+        summary: `Initial versioned release of ${displayName} (${slug}) with Cloudflare static website.`,
+      },
+    ],
+  };
+  writeJson(path.join(siteDir, 'plugin.site.json'), siteConfig, dryRun, written);
+
+  // Wire GitHub Actions workflows if absent (or overwrite)
+  const releaseWf = path.join(absRepo, '.github', 'workflows', 'release.yml');
+  if (overwrite || !fs.existsSync(releaseWf)) {
+    writeText(releaseWf, renderReleaseWorkflow({ customDomain, withSite: true }), dryRun, written);
+  }
+  const syncDepsWf = path.join(absRepo, '.github', 'workflows', 'sync-ryanhelms-deps.yml');
+  if (overwrite || !fs.existsSync(syncDepsWf)) {
+    writeText(syncDepsWf, renderSyncDepsWorkflow({ dirs: '.,site', commitMode: 'pr' }), dryRun, written);
+  }
+  const dependabot = path.join(absRepo, '.github', 'dependabot.yml');
+  if (overwrite || !fs.existsSync(dependabot)) {
+    writeText(dependabot, renderDependabotYml({ withSite: true }), dryRun, written);
+  }
+
+  let rulebookResult = null;
+  if (withRulebook) {
+    rulebookResult = wireRulebook(absRepo, { pack: 'plugin-full', dryRun, env });
+  }
+
+  return {
+    ok: true,
+    dryRun,
+    repoDir: absRepo,
+    siteDir,
+    plugin: slug,
+    version,
+    workerName: resolvedWorker,
+    customDomain: customDomain || null,
+    filesWritten: written.length,
+    rulebook: rulebookResult,
+  };
+}
+
+export function initPlugin({
+  targetDir,
+  name,
+  displayName,
+  description = '',
+  author = 'ryanhelms',
+  license = 'MIT',
+  customDomain = '',
+  withSite = true,
+  withRulebook = true,
+  dryRun = false,
+  env = process.env,
+}) {
+  const slug = sanitizeSlug(name || path.basename(targetDir));
+  const title = displayName || toDisplayName(slug);
+  const absDir = path.resolve(targetDir);
+  const desc = description || `${title} multi-harness plugin for ${DEFAULT_MARKETPLACE}.`;
+  const repoUrl = `https://github.com/${author}/${slug}`;
+  const written = [];
+
+  writeJson(
+    path.join(absDir, '.claude-plugin', 'plugin.json'),
+    {
+      name: slug,
+      version: '0.1.0',
+      description: desc,
+      author: { name: author },
+      repository: repoUrl,
+      homepage: customDomain ? `https://${customDomain}` : repoUrl,
+      license,
+      keywords: [slug, 'claude-code', 'codex', 'antigravity'],
+      skills: './skills/',
+    },
+    dryRun,
+    written,
+  );
+
+  writeJson(
+    path.join(absDir, '.codex-plugin', 'plugin.json'),
+    {
+      name: slug,
+      version: '0.1.0',
+      description: desc,
+      author: { name: author, url: repoUrl },
+      repository: repoUrl,
+      license,
+      skills: './skills/',
+      interface: {
+        displayName: title,
+        shortDescription: desc.slice(0, 72),
+        developerName: author,
+      },
+    },
+    dryRun,
+    written,
+  );
+
+  writeJson(
+    path.join(absDir, '.antigravity-plugin', 'plugin.json'),
+    {
+      name: slug,
+      displayName: title,
+      version: '0.1.0',
+      description: desc,
+      author,
+      repository: repoUrl,
+      homepage: customDomain ? `https://${customDomain}` : repoUrl,
+      skills: ['./skills'],
+    },
+    dryRun,
+    written,
+  );
+
+  writeJson(
+    path.join(absDir, 'vendor.json'),
+    {
+      $comment: `Vendored into ${DEFAULT_MARKETPLACE} by CI; test/ and site/ are excluded from the marketplace copy.`,
+      enabled: true,
+      test: 'npm test',
+      output: [
+        '.claude-plugin',
+        '.codex-plugin',
+        '.antigravity-plugin',
+        'skills',
+        'package.json',
+        'README.md',
+        'LICENSE',
+      ],
+    },
+    dryRun,
+    written,
+  );
+
+  writeJson(
+    path.join(absDir, 'package.json'),
+    {
+      name: slug,
+      version: '0.1.0',
+      private: true,
+      type: 'module',
+      description: desc,
+      engines: { node: '>=22' },
+      scripts: {
+        test: 'node --test test/*.test.mjs',
+        validate: 'claude plugin validate --strict .',
+        'check:rules': 'node .rules/sync.mjs --check',
+        ...(withSite
+          ? {
+              'site:dev': 'npm --prefix site run dev',
+              'site:build': 'npm --prefix site run build',
+              'site:test': 'npm --prefix site run typecheck && npm --prefix site test && npm --prefix site run build',
+            }
+          : {}),
+      },
+    },
+    dryRun,
+    written,
+  );
+
+  writeText(
+    path.join(absDir, 'skills', slug, 'SKILL.md'),
+    `---
+name: ${slug}
+description: ${desc}
+---
+
+# ${title}
+
+Describe when and how agents should use ${title}.
+`,
+    dryRun,
+    written,
+  );
+
+  writeText(
+    path.join(absDir, 'test', 'manifest.test.mjs'),
+    `import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import test from 'node:test';
+
+test('plugin manifests keep matching semver versions', () => {
+  const files = [
+    '.claude-plugin/plugin.json',
+    '.codex-plugin/plugin.json',
+    '.antigravity-plugin/plugin.json',
+    'package.json',
+  ];
+  const versions = files.map((f) => JSON.parse(fs.readFileSync(f, 'utf8')).version);
+  assert.equal(new Set(versions).size, 1);
+});
+`,
+    dryRun,
+    written,
+  );
+
+  writeText(
+    path.join(absDir, 'README.md'),
+    `# ${title}
+
+${desc}
+
+## Install
+
+\`\`\`bash
+/plugin install ${slug} --marketplace ${DEFAULT_MARKETPLACE}
+\`\`\`
+
+Or via CLI:
+
+\`\`\`bash
+claude plugin marketplace add ${DEFAULT_MARKETPLACE}
+claude plugin install ${slug}@${DEFAULT_MARKETPLACE_ALIAS}
+\`\`\`
+
+## Development
+
+\`\`\`bash
+npm test
+npm run validate
+npm run check:rules
+\`\`\`
+`,
+    dryRun,
+    written,
+  );
+
+  writeText(
+    path.join(absDir, 'LICENSE'),
+    fs.readFileSync(path.join(PLUGIN_ROOT, 'LICENSE'), 'utf8'),
+    dryRun,
+    written,
+  );
+
+  writeText(
+    path.join(absDir, '.gitignore'),
+    `node_modules/\ndist/\ncoverage/\n.wrangler/\n.wrangler-ci.json\nsite/node_modules/\nsite/dist/\nsite/.wrangler/\nsite/.wrangler-ci.json\n.env\n.env.*\n.DS_Store\n`,
+    dryRun,
+    written,
+  );
+
+  writeText(path.join(absDir, '.github', 'workflows', 'ci.yml'), renderCiWorkflow({ withSite }), dryRun, written);
+  writeText(path.join(absDir, '.github', 'workflows', 'release.yml'), renderReleaseWorkflow({ customDomain, withSite }), dryRun, written);
+  writeText(
+    path.join(absDir, '.github', 'workflows', 'sync-ryanhelms-deps.yml'),
+    renderSyncDepsWorkflow({ dirs: withSite ? '.,site' : '.', commitMode: 'pr' }),
+    dryRun,
+    written,
+  );
+  writeText(path.join(absDir, '.github', 'dependabot.yml'), renderDependabotYml({ withSite }), dryRun, written);
+
+  let siteResult = null;
+  let rulebookResult = null;
+  if (withSite) {
+    siteResult = addSite({
+      repoDir: absDir,
+      customDomain,
+      withRulebook,
+      overwrite: true,
+      dryRun,
+      env,
+    });
+    rulebookResult = siteResult.rulebook;
+  } else if (withRulebook) {
+    rulebookResult = wireRulebook(absDir, { pack: 'plugin-core', dryRun, env });
+  }
+
+  return {
+    ok: true,
+    dryRun,
+    repoDir: absDir,
+    name: slug,
+    displayName: title,
+    version: '0.1.0',
+    withSite,
+    filesWritten: written.length + (siteResult?.filesWritten ?? 0),
+    site: siteResult,
+    rulebook: rulebookResult,
+    requiredSecrets: [
+      'APP_PRIVATE_KEY (marketplace-vendoring GitHub App)',
+      ...(withSite
+        ? [
+            'CLOUDFLARE_API_TOKEN (Cloudflare Workers Scripts Edit)',
+            'CLOUDFLARE_ACCOUNT_ID (Cloudflare Account ID)',
+            'PACKAGES_READ_TOKEN (read:packages for @ryanhelms/tokens & @ryanhelms/ui, or grant Actions access)',
+          ]
+        : []),
+    ],
+  };
+}

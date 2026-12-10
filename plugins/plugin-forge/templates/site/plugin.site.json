@@ -1,0 +1,75 @@
+{
+  "name": "plugin-site-template",
+  "displayName": "Plugin Site Template",
+  "version": "0.1.0",
+  "headline": "Ship versioned plugin sites on Cloudflare",
+  "summary": "React, Vite, @ryanhelms/ui, and shared rulebook rules wired for automated deploys.",
+  "marketplace": "ryanhelms/marketplace",
+  "marketplaceAlias": "ryanhelms",
+  "repository": "https://github.com/ryanhelms/plugin-site-template",
+  "license": "MIT",
+  "customDomain": "",
+  "harnesses": [
+    {
+      "id": "claude",
+      "label": "Claude Code",
+      "command": "/plugin install <plugin-name> --marketplace ryanhelms/marketplace",
+      "note": "Restart Claude Code after install."
+    },
+    {
+      "id": "codex",
+      "label": "OpenAI Codex",
+      "command": "codex plugin marketplace add https://github.com/ryanhelms/marketplace",
+      "note": "Enable <plugin-name>@ryanhelms in /plugins."
+    },
+    {
+      "id": "antigravity",
+      "label": "Google Antigravity",
+      "command": "cp -R plugins/<plugin-name> ~/.gemini/config/plugins/<plugin-name>",
+      "note": "Ships native Antigravity plugin and MCP manifests."
+    }
+  ],
+  "capabilities": [
+    {
+      "kind": "site",
+      "name": "version.json",
+      "summary": "Resolves plugin version at build time and serves /version.json."
+    },
+    {
+      "kind": "design",
+      "name": "@ryanhelms/ui",
+      "summary": "Helms tokens and React components synced from GitHub Packages."
+    },
+    {
+      "kind": "rules",
+      "name": "plugin-rulebook-hub",
+      "summary": "Preinstalled .rules/ synced to shared git, UI, and deploy rules."
+    },
+    {
+      "kind": "deploy",
+      "name": "deploy-site.yml",
+      "summary": "Deploys version-tagged Cloudflare static assets on push to main."
+    }
+  ],
+  "quickstart": [
+    {
+      "title": "Install dependencies from GitHub Packages",
+      "command": "NODE_AUTH_TOKEN=$(gh auth token) npm install"
+    },
+    {
+      "title": "Start local development server",
+      "command": "npm run dev"
+    },
+    {
+      "title": "Verify types, tests, rules, and production build",
+      "command": "npm run typecheck && npm test && npm run check:rules && npm run build"
+    }
+  ],
+  "releases": [
+    {
+      "version": "0.1.0",
+      "date": "2026-12-10",
+      "summary": "Initial React + Vite plugin website template built on @ryanhelms/tokens, @ryanhelms/ui, Cloudflare Workers Static Assets, and synced plugin-rulebook-hub rules."
+    }
+  ]
+}

@@ -1,0 +1,11 @@
+{
+  "mcpServers": {
+    "plugin-forge": {
+      "command": "node",
+      "args": [
+        "${PLUGIN_ROOT}/scripts/plugin-forge.mjs",
+        "mcp"
+      ]
+    }
+  }
+}
