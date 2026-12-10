@@ -226,7 +226,7 @@ not a copy of it.
 
 ## Develop
 
-The source lives in `plugins/mcp-app-developer/` of the
+The source lives in `plugins/mcp-app-developer/` of the private
 `ryanhelms/marketplace-source` workspace. `@ryanhelms/mcp-kit` comes from
 GitHub Packages, so install from the workspace root with a token that has
 `read:packages`:
