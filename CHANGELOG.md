@@ -7,6 +7,13 @@ All notable changes to this project are documented here. Versions follow
 
 ## [Unreleased]
 
+## [1.6.0] - 2026-12-10
+
+### Added
+
+- deploy rulebook 0.2.0 (#17) (d8101b1)
+  Vendors rulebook 0.2.0 from ryanhelms/rulebook@8bd8feb via scripts/vendor.mjs and lists it in README.md.
+
 ## [1.5.0] - 2026-12-10
 
 ### Added
