@@ -101,8 +101,14 @@ export function setupGithubDeploy({
 } = {}) {
   const absSite = path.resolve(siteDir || path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..'));
   const deployCfg = readJson(path.join(absSite, 'deploy.config.json')) || {};
+  const sitePathRel =
+    deployCfg.sitePath && deployCfg.sitePath !== '.' ? String(deployCfg.sitePath).replace(/^\/+|\/+$/g, '') : '';
   const parentManifestPath = path.resolve(absSite, '..', '.claude-plugin', 'plugin.json');
-  const repoRoot = fs.existsSync(parentManifestPath) ? path.resolve(absSite, '..') : absSite;
+  const repoRoot = sitePathRel
+    ? path.resolve(absSite, ...sitePathRel.split('/').map(() => '..'))
+    : fs.existsSync(parentManifestPath)
+      ? path.resolve(absSite, '..')
+      : absSite;
   const repoSlug = resolveRepoSlug(repoRoot, deployCfg);
   const vault = {
     repository: deployCfg.vault?.repository || DEFAULT_VAULT.repository,

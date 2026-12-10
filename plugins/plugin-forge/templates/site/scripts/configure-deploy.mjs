@@ -320,12 +320,19 @@ jobs:
 `;
 }
 
-export function renderDependabotConfig({ sitePath = '.' } = {}) {
+export function renderDependabotConfig({ sitePath = '.', hasRootPackageJson = true } = {}) {
   const siteRel = sitePath === '.' ? '.' : sitePath.replace(/^\/+|\/+$/g, '');
-  const siteBlock =
-    siteRel !== '.'
-      ? `  - package-ecosystem: npm
-    directory: /${siteRel}
+  const dirs = [];
+  if (siteRel === '.') {
+    dirs.push('/');
+  } else {
+    if (hasRootPackageJson) dirs.push('/');
+    dirs.push(`/${siteRel}`);
+  }
+  const blocks = dirs
+    .map(
+      (dir) => `  - package-ecosystem: npm
+    directory: ${dir}
     registries:
       - github-packages
     schedule:
@@ -335,9 +342,9 @@ export function renderDependabotConfig({ sitePath = '.' } = {}) {
         patterns:
           - "@ryanhelms/*"
     commit-message:
-      prefix: "chore(deps)"
-`
-      : '';
+      prefix: "chore(deps)"`,
+    )
+    .join('\n');
   return `version: 2
 registries:
   github-packages:
@@ -346,23 +353,14 @@ registries:
     replaces-base: false
     token: \${{secrets.PACKAGES_READ_TOKEN}}
 updates:
-  - package-ecosystem: npm
-    directory: /
-    registries:
-      - github-packages
-    schedule:
-      interval: daily
-    groups:
-      ryanhelms-packages:
-        patterns:
-          - "@ryanhelms/*"
-    commit-message:
-      prefix: "chore(deps)"
-${siteBlock}`;
+${blocks}
+`;
 }
 
 export function configureDeploy({
   siteDir,
+  repoRoot: explicitRepoRoot,
+  pluginPath: explicitPluginPath,
   pluginName,
   displayName,
   repository,
@@ -375,13 +373,29 @@ export function configureDeploy({
   dryRun = false,
 } = {}) {
   const absSite = path.resolve(siteDir || path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..'));
-  const parentManifestPath = path.resolve(absSite, '..', '.claude-plugin', 'plugin.json');
-  const isSubdirSite = fs.existsSync(parentManifestPath);
-  const repoRoot = isSubdirSite ? path.resolve(absSite, '..') : absSite;
-  const sitePathRel = isSubdirSite ? path.relative(repoRoot, absSite).replace(/\\/g, '/') : '.';
-
-  const parentManifest = isSubdirSite ? readJson(parentManifestPath) : null;
   const existingDeploy = readJson(path.join(absSite, 'deploy.config.json')) || {};
+  const existingSitePath =
+    existingDeploy.sitePath && existingDeploy.sitePath !== '.'
+      ? String(existingDeploy.sitePath).replace(/^\/+|\/+$/g, '')
+      : '';
+  const matchesExistingSitePath =
+    Boolean(existingSitePath) &&
+    absSite.replace(/\\/g, '/').endsWith(`/${existingSitePath}`);
+  const fallbackParentManifest = path.resolve(absSite, '..', '.claude-plugin', 'plugin.json');
+  const repoRoot = explicitRepoRoot
+    ? path.resolve(explicitRepoRoot)
+    : matchesExistingSitePath
+      ? path.resolve(absSite, ...existingSitePath.split('/').map(() => '..'))
+      : fs.existsSync(fallbackParentManifest)
+        ? path.resolve(absSite, '..')
+        : absSite;
+  const sitePathRel =
+    path.resolve(repoRoot) === absSite ? '.' : path.relative(repoRoot, absSite).replace(/\\/g, '/');
+  const isSubdirSite = sitePathRel !== '.';
+  const pluginPathRel = (explicitPluginPath || existingDeploy.pluginPath || '.').replace(/^\/+|\/+$/g, '') || '.';
+  const parentManifestPath = path.resolve(repoRoot, pluginPathRel, '.claude-plugin', 'plugin.json');
+
+  const parentManifest = fs.existsSync(parentManifestPath) ? readJson(parentManifestPath) : null;
   const existingSiteCfg = readJson(path.join(absSite, 'plugin.site.json')) || {};
   const existingPkg = readJson(path.join(absSite, 'package.json')) || {};
 
@@ -407,11 +421,14 @@ export function configureDeploy({
     customDomain !== undefined
       ? String(customDomain).trim()
       : existingDeploy.cloudflare?.customDomain || existingSiteCfg.customDomain || '';
+  const hasRootPkg = fs.existsSync(path.join(repoRoot, 'package.json'));
   const resolvedDirs =
     Array.isArray(orgDepDirs) && orgDepDirs.length > 0
       ? orgDepDirs
       : isSubdirSite
-        ? ['.', sitePathRel]
+        ? hasRootPkg
+          ? ['.', sitePathRel]
+          : [sitePathRel]
         : ['.'];
   const resolvedCommitMode = commitMode || (isSubdirSite ? 'pr' : 'direct');
 
@@ -422,7 +439,7 @@ export function configureDeploy({
     marketplace,
     marketplaceAlias,
     sitePath: sitePathRel,
-    pluginPath: '.',
+    pluginPath: pluginPathRel,
     cloudflare: {
       workerName: resolvedWorker,
       customDomain: resolvedDomain,
@@ -532,7 +549,7 @@ export function configureDeploy({
     fs.mkdirSync(wfDir, { recursive: true });
     fs.writeFileSync(
       path.join(wfDir, 'deploy-site.yml'),
-      renderLocalDeployWorkflow({ sitePath: sitePathRel, pluginPath: '.' }),
+      renderLocalDeployWorkflow({ sitePath: sitePathRel, pluginPath: pluginPathRel }),
       'utf8',
     );
     touched.push('.github/workflows/deploy-site.yml');
@@ -549,7 +566,7 @@ export function configureDeploy({
     touched.push('.github/workflows/sync-ryanhelms-deps.yml');
 
     const dependabotPath = path.join(repoRoot, '.github', 'dependabot.yml');
-    fs.writeFileSync(dependabotPath, renderDependabotConfig({ sitePath: sitePathRel }), 'utf8');
+    fs.writeFileSync(dependabotPath, renderDependabotConfig({ sitePath: sitePathRel, hasRootPackageJson: hasRootPkg }), 'utf8');
     touched.push('.github/dependabot.yml');
   }
 
@@ -575,6 +592,8 @@ if (process.argv[1] && path.resolve(process.argv[1]) === path.resolve(fileURLToP
     const a = argv[i];
     if (a === '--dry-run') opts.dryRun = true;
     else if (a === '--site-dir' && argv[i + 1]) opts.siteDir = argv[++i];
+    else if (a === '--repo-root' && argv[i + 1]) opts.repoRoot = argv[++i];
+    else if (a === '--plugin-path' && argv[i + 1]) opts.pluginPath = argv[++i];
     else if (a === '--name' && argv[i + 1]) opts.pluginName = argv[++i];
     else if (a === '--display-name' && argv[i + 1]) opts.displayName = argv[++i];
     else if (a === '--repo' && argv[i + 1]) opts.repository = argv[++i];

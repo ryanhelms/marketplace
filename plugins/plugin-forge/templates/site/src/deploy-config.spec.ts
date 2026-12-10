@@ -60,6 +60,7 @@ describe('Local deployment configuration and validation', () => {
       }
       const res = configureDeploy({
         siteDir: tmp,
+        repoRoot: tmp,
         pluginName: 'my-cool-plugin',
         repository: 'https://github.com/ryanhelms/my-cool-plugin',
         customDomain: 'my-cool-plugin.helms.ai',

@@ -131,17 +131,29 @@ export function validateDeployConfig({
   skipRulebook = false,
 } = {}) {
   const absSite = path.resolve(siteDir || path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..'));
-  const parentManifestPath = path.resolve(absSite, '..', '.claude-plugin', 'plugin.json');
-  const isSubdirSite = fs.existsSync(parentManifestPath);
-  const repoRoot = isSubdirSite ? path.resolve(absSite, '..') : absSite;
+  const deployCfgPath = path.join(absSite, 'deploy.config.json');
+  const deployCfg = readJson(deployCfgPath);
+
+  const sitePathRel =
+    deployCfg && !deployCfg.__parseError && deployCfg.sitePath && deployCfg.sitePath !== '.'
+      ? String(deployCfg.sitePath).replace(/^\/+|\/+$/g, '')
+      : '';
+  const matchesSitePath =
+    Boolean(sitePathRel) && absSite.replace(/\\/g, '/').endsWith(`/${sitePathRel}`);
+  const fallbackParentManifest = path.resolve(absSite, '..', '.claude-plugin', 'plugin.json');
+  const isSubdirSite = matchesSitePath || fs.existsSync(fallbackParentManifest);
+  const repoRoot = matchesSitePath
+    ? path.resolve(absSite, ...sitePathRel.split('/').map(() => '..'))
+    : fs.existsSync(fallbackParentManifest)
+      ? path.resolve(absSite, '..')
+      : absSite;
+  const pluginPathRel = (deployCfg && !deployCfg.__parseError && deployCfg.pluginPath) || '.';
+  const parentManifestPath = path.resolve(repoRoot, pluginPathRel, '.claude-plugin', 'plugin.json');
 
   const errors = [];
   const warnings = [];
   const checks = [];
   const remediationCommands = [];
-
-  const deployCfgPath = path.join(absSite, 'deploy.config.json');
-  const deployCfg = readJson(deployCfgPath);
 
   if (!deployCfg || deployCfg.__parseError) {
     errors.push(`Missing or invalid ${path.relative(repoRoot, deployCfgPath)}`);
@@ -315,7 +327,10 @@ export function validateDeployConfig({
     const rootGitignorePath = path.join(repoRoot, '.gitignore');
     if (fs.existsSync(rootGitignorePath)) {
       const gi = fs.readFileSync(rootGitignorePath, 'utf8');
-      const missingIgnores = ['site/node_modules/', 'site/dist/', 'site/.wrangler/'].filter((p) => !gi.includes(p));
+      const relPrefix = sitePathRel || path.relative(repoRoot, absSite).replace(/\\/g, '/');
+      const missingIgnores = [`${relPrefix}/node_modules/`, `${relPrefix}/dist/`, `${relPrefix}/.wrangler/`].filter(
+        (p) => !gi.includes(p),
+      );
       if (missingIgnores.length > 0) {
         warnings.push(`Root .gitignore missing site build entries: ${missingIgnores.join(', ')}`);
       }

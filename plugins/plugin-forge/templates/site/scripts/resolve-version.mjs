@@ -26,7 +26,15 @@ function tryGit(cmd, cwd) {
 }
 
 export function resolveVersionMeta(siteRoot = process.cwd(), env = process.env) {
-  const parentPluginManifest = readJsonIfExists(path.resolve(siteRoot, '..', '.claude-plugin', 'plugin.json'));
+  const deployCfg = readJsonIfExists(path.resolve(siteRoot, 'deploy.config.json'));
+  const sitePathRel = deployCfg?.sitePath && deployCfg.sitePath !== '.' ? String(deployCfg.sitePath).replace(/^\/+|\/+$/g, '') : '';
+  const repoRoot = sitePathRel
+    ? path.resolve(siteRoot, ...sitePathRel.split('/').map(() => '..'))
+    : path.resolve(siteRoot, '..');
+  const pluginPathRel = deployCfg?.pluginPath || '.';
+  const parentPluginManifest =
+    readJsonIfExists(path.resolve(repoRoot, pluginPathRel, '.claude-plugin', 'plugin.json')) ||
+    readJsonIfExists(path.resolve(siteRoot, '..', '.claude-plugin', 'plugin.json'));
   const siteConfig = readJsonIfExists(path.resolve(siteRoot, 'plugin.site.json'));
   const sitePkg = readJsonIfExists(path.resolve(siteRoot, 'package.json'));
 

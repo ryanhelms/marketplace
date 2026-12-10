@@ -2,6 +2,8 @@ import type { DeployValidationResult } from './validate-deploy-config.mjs';
 
 export function configureDeploy(opts?: {
   siteDir?: string;
+  repoRoot?: string;
+  pluginPath?: string;
   pluginName?: string;
   displayName?: string;
   repository?: string;
@@ -37,4 +39,4 @@ export function renderLocalSyncDepsWorkflow(opts?: {
   dirs?: string[];
   commitMode?: string;
 }): string;
-export function renderDependabotConfig(opts?: { sitePath?: string }): string;
+export function renderDependabotConfig(opts?: { sitePath?: string; hasRootPackageJson?: boolean }): string;
