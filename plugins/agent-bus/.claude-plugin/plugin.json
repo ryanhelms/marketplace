@@ -1,19 +1,18 @@
 {
   "name": "agent-bus",
-  "version": "1.4.0",
-  "skills": "./skills/",
-  "mcpServers": "./.mcp.json",
-  "description": "A local message bus for agents: one envelope, swappable adapters, rooms, a router with allowlist and secret scan, and a watcher that wakes a Claude session only on a new message. Use local files, Slack or NATS JetStream for messaging and independently select filesystem or JetStream mailbox storage.",
+  "description": "Transport-only multi-agent communication bus powered by the single-binary Go runtime and NATS JetStream",
   "author": {
     "name": "ryanhelms"
   },
-  "keywords": [
-    "messaging",
-    "agents",
-    "bus",
-    "coordination",
-    "monitor"
-  ],
+  "repository": "https://github.com/ryanhelms/agent-bus",
   "license": "MIT",
-  "hooks": "./hooks/claude.json"
+  "keywords": [
+    "agent-bus",
+    "nats",
+    "mcp",
+    "messaging",
+    "transport"
+  ],
+  "hooks": "./hooks/claude.json",
+  "skills": "./skills/"
 }
