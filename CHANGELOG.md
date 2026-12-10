@@ -7,6 +7,13 @@ All notable changes to this project are documented here. Versions follow
 
 ## [Unreleased]
 
+## [1.12.0] - 2026-12-10
+
+### Added
+
+- deploy plugin-forge 0.2.0 (c625e12)
+  Vendors plugin-forge 0.2.0 from ryanhelms/plugin-forge@b26b93e: self-contained local GitHub deploy workflows in the site template, deploy.config.json, and autonomous forge_configure_deploy + forge_validate_deploy tools.
+
 ## [1.11.1] - 2026-12-10
 
 ### Fixed
