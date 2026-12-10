@@ -7,6 +7,13 @@ All notable changes to this project are documented here. Versions follow
 
 ## [Unreleased]
 
+## [1.11.1] - 2026-12-10
+
+### Fixed
+
+- deploy modsmith 0.2.1 (#22) (68b4ac4)
+  Vendors modsmith 0.2.1 (was 0.2.0) from ryanhelms/modsmith@49d893b, built, tested and strict-validated by ryanhelms/modsmith CI (https://github.com/ryanhelms/modsmith/actions/runs/48620234260).
+
 ## [1.11.0] - 2026-12-10
 
 ### Added
