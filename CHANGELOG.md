@@ -7,6 +7,12 @@ All notable changes to this project are documented here. Versions follow
 
 ## [Unreleased]
 
+## [1.8.2] - 2026-12-10
+
+### Fixed
+
+- **harness-router:** sync manifest metadata and marketplace install docs (5492dc9)
+
 ## [1.8.1] - 2026-12-10
 
 ### Fixed
