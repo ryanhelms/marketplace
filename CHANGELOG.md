@@ -7,6 +7,12 @@ All notable changes to this project are documented here. Versions follow
 
 ## [Unreleased]
 
+## [1.9.0] - 2026-12-10
+
+### Added
+
+- add reusable Cloudflare site deploy, unified plugin release, and @ryanhelms dep-sync workflows (d3336ce)
+
 ## [1.8.3] - 2026-12-10
 
 ### Fixed

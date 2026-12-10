@@ -5,7 +5,7 @@
   },
   "metadata": {
     "description": "Public multi-harness plugins: agent messaging, session coordination, local LLM routing, MCP App development, Claude Code mod development, and cross-harness rules management.",
-    "version": "1.8.3"
+    "version": "1.9.0"
   },
   "plugins": [
     {
