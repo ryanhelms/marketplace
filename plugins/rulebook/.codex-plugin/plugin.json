@@ -1,0 +1,20 @@
+{
+  "name": "rulebook",
+  "version": "0.2.0",
+  "description": "Canonical cross-harness rules manager (project, global, and optional centralized hub repos) and provider reference MCP server for Claude Code, OpenAI Codex, and Google Antigravity.",
+  "author": {
+    "name": "ryanhelms"
+  },
+  "skills": "./skills/",
+  "mcpServers": "./.mcp.json",
+  "interface": {
+    "displayName": "Rulebook",
+    "shortDescription": "Canonical cross-harness repo rules for Claude, Codex, and Antigravity",
+    "developerName": "ryanhelms",
+    "defaultPrompt": [
+      "Initialize canonical cross-harness rules in this repository",
+      "Audit my repository rules across Claude Code, Codex, and Antigravity",
+      "Add a new path-scoped rule and sync projections"
+    ]
+  }
+}

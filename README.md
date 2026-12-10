@@ -9,6 +9,7 @@ A public Claude Code plugin marketplace.
 - **harness-router**: a local Go LLM routing gateway for coding harnesses, with protocol adapters, a live observability dashboard and a setup and calibration skill. Source: [ryanhelms/harness-router](https://github.com/ryanhelms/harness-router). Vendored here as a thin wrapper that downloads its checksum-pinned binary from the matching release.
 - **mcp-app-developer**: build MCP Apps, with ten skills and a knowledge bundle on the MCP Apps extension, ext-apps, AG-UI and CopilotKit. Built in CI and vendored here.
 - **modsmith**: build Claude Code mods. Source: [ryanhelms/modsmith](https://github.com/ryanhelms/modsmith). Built in CI and vendored here.
+- **rulebook**: canonical cross-harness rules manager for Claude Code, OpenAI Codex, and Google Antigravity, with project and global installations, optional centralized hub repositories, six management skills, bundled per-provider rules and plugin reference docs, and a zero-dependency stdio MCP server. Source: [ryanhelms/rulebook](https://github.com/ryanhelms/rulebook). Tested in its own CI and vendored here.
 
 ## Install
 
