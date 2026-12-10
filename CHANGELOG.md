@@ -7,6 +7,13 @@ All notable changes to this project are documented here. Versions follow
 
 ## [Unreleased]
 
+## [1.4.0] - 2026-12-10
+
+### Added
+
+- deploy harness-coordinator 0.1.0 (#13) (dddd62a)
+  Vendors harness-coordinator 0.1.0 from ryanhelms/harness-coordinator@50d9409 via scripts/vendor.mjs and lists it in README.md.
+
 ## [1.3.0] - 2026-12-10
 
 ### Added
