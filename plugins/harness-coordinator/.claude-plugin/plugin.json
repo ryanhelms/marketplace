@@ -1,0 +1,72 @@
+{
+  "name": "harness-coordinator",
+  "displayName": "Harness Coordinator",
+  "description": "A live board of the agent sessions on this machine (Claude, Codex, Aider and others): who needs you, scopes and their coordinators, each session's terminal mirrored live, which you can type into, and briefs between sessions over agent-bus. It notifies you when a session needs you.",
+  "author": {
+    "name": "Ryan Helms",
+    "email": "ryan@helms.ai"
+  },
+  "homepage": "https://github.com/ryanhelms/harness-coordinator",
+  "repository": "https://github.com/ryanhelms/harness-coordinator",
+  "license": "MIT",
+  "engines": {
+    "claude-code": ">=2.1.337"
+  },
+  "userConfig": {
+    "notifications": {
+      "type": "string",
+      "title": "Notifications",
+      "description": "on: a notice when a session needs you. off: none.",
+      "options": [
+        "on",
+        "off"
+      ],
+      "default": "on"
+    },
+    "sound": {
+      "type": "string",
+      "title": "Sound",
+      "description": "With each notice: off, a short chime, or the notice spoken aloud.",
+      "options": [
+        "off",
+        "chime",
+        "speak"
+      ],
+      "default": "off"
+    },
+    "reminder": {
+      "type": "string",
+      "title": "Reminder after (minutes)",
+      "description": "A second notice when a session is still waiting after this many minutes. 0: no reminder.",
+      "options": [
+        "0",
+        "10",
+        "20",
+        "30",
+        "60"
+      ],
+      "default": "10"
+    },
+    "scan_seconds": {
+      "type": "string",
+      "title": "Scan every (seconds)",
+      "description": "How often one session looks for agent sessions, for all of them.",
+      "options": [
+        "15",
+        "30",
+        "60",
+        "120"
+      ],
+      "default": "30"
+    }
+  },
+  "keywords": [
+    "agents",
+    "sessions",
+    "tmux",
+    "coordination",
+    "status-line",
+    "notifications"
+  ],
+  "types": "./types/index.d.ts"
+}
