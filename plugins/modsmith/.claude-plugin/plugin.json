@@ -4,13 +4,22 @@
   "author": {
     "name": "ryanhelms"
   },
-  "repository": "https://github.com/ryanhelms/marketplace-source",
-  "license": "UNLICENSED",
+  "repository": "https://github.com/ryanhelms/modsmith",
+  "license": "MIT",
   "keywords": [
     "mods",
     "claude-code",
     "plugin-development",
     "mcp-apps",
     "claudemod"
-  ]
+  ],
+  "network": {
+    "hosts": [
+      "www.claudemod.com",
+      "api.github.com",
+      "raw.githubusercontent.com",
+      "github.com"
+    ]
+  },
+  "types": "./types/index.d.ts"
 }
