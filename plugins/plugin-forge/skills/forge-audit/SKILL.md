@@ -14,6 +14,7 @@ Use `forge_audit`, `forge_validate_deploy`, and `forge_setup_github` before open
 - **GitHub secrets & package visibility (`check_secrets: true`):** Verifies Actions secrets (`CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_ACCOUNT_ID`, `PACKAGES_READ_TOKEN`, optional `APP_PRIVATE_KEY`), Dependabot secrets (`PACKAGES_READ_TOKEN`), and visibility of depended-upon `@ryanhelms/*` GitHub Packages.
 - **Marketplace vendoring:** Confirms `vendor.json` includes `.claude-plugin` and excludes `bin/` and `site/`, and `README.md` documents `/plugin install <name> --marketplace ryanhelms/marketplace`.
 - **Rulebook alignment:** Verifies `.rules/config.json` subscribes to `plugin-rulebook-hub` and runs `.rules/sync.mjs --check`.
+- **OKF 0.2 documentation & hygiene (`forge_check_docs`):** Validates canonical `docs/` (and any mounted OKF `knowledge/` bundles) with 0 conformance errors and rejects loose `<NAME>.md` documentation files outside `docs/` while exempting `README.md`, `CHANGELOG.md`, `AGENTS.md`, `CLAUDE.md`, `LICENSE`, and `vendor.json` runtime assets.
 - **Strict plugin validation:** Stages `vendor.json` output and runs `claude plugin validate --strict` when `run_validate: true`.
 
 If `needsConfiguration: true`, run `forge_configure_deploy` automatically; if GitHub secrets are missing, run `forge_setup_github` automatically from `ryanhelms/plugin-deploy-vault` before interrupting the user.

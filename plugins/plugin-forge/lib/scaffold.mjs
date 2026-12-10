@@ -6,6 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { configureRepoDeploy } from './deploy.mjs';
+import { initDocs } from './docs.mjs';
 
 export const PLUGIN_ROOT = fileURLToPath(new URL('..', import.meta.url));
 export const BUNDLED_SITE_TEMPLATE = path.join(PLUGIN_ROOT, 'templates', 'site');
@@ -504,6 +505,16 @@ export function addSite({
     }
   }
 
+  // Ensure canonical OKF 0.2 docs/ exists before configure-deploy inspects mounts
+  const docsResult = initDocs({
+    repoDir: absRepo,
+    name: slug,
+    displayName,
+    customDomain,
+    overwrite: false,
+    dryRun,
+  });
+
   // Sync rulebook first so deploy validation can verify projections
   let rulebookResult = null;
   if (withRulebook) {
@@ -539,6 +550,7 @@ export function addSite({
     customDomain: customDomain || null,
     filesWritten: written.length,
     ciIntegrationNote,
+    docs: docsResult,
     rulebook: rulebookResult,
     deployConfig: deployConfigResult,
   };
@@ -708,7 +720,7 @@ test('plugin manifests keep matching semver versions', () => {
 
 ${desc}
 
-## Install
+${customDomain ? `**Documentation:** https://${customDomain}/docs\n\n` : ''}## Install
 
 \`\`\`bash
 /plugin install ${slug} --marketplace ${DEFAULT_MARKETPLACE}
@@ -720,6 +732,10 @@ Or via CLI:
 claude plugin marketplace add ${DEFAULT_MARKETPLACE}
 claude plugin install ${slug}@${DEFAULT_MARKETPLACE_ALIAS}
 \`\`\`
+
+## Documentation
+
+Canonical OKF 0.2 documentation lives under \`docs/\` and is built into the versioned Cloudflare site via \`@ryanhelms/docs\`.
 
 ## Development
 
@@ -752,6 +768,7 @@ npm run check:rules
   writeText(path.join(absDir, '.github', 'dependabot.yml'), renderDependabotYml({ withSite }), dryRun, written);
 
   let siteResult = null;
+  let docsResult = null;
   let rulebookResult = null;
   if (withSite) {
     siteResult = addSite({
@@ -762,9 +779,20 @@ npm run check:rules
       dryRun,
       env,
     });
+    docsResult = siteResult.docs;
     rulebookResult = siteResult.rulebook;
-  } else if (withRulebook) {
-    rulebookResult = wireRulebook(absDir, { pack: 'plugin-core', dryRun, env });
+  } else {
+    docsResult = initDocs({
+      repoDir: absDir,
+      name: slug,
+      displayName: title,
+      description: desc,
+      customDomain,
+      dryRun,
+    });
+    if (withRulebook) {
+      rulebookResult = wireRulebook(absDir, { pack: 'plugin-core', dryRun, env });
+    }
   }
 
   return {
