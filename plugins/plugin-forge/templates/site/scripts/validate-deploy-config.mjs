@@ -1,10 +1,11 @@
 #!/usr/bin/env node
 // Validates local deployment configuration across deploy.config.json, wrangler.jsonc,
 // plugin.site.json, package.json, .npmrc, parent .claude-plugin/plugin.json (if present),
-// local GitHub Actions workflows, rulebook sync, and (optionally) repository secrets.
+// local GitHub Actions workflows, .github/dependabot.yml, rulebook sync, and (optionally)
+// GitHub Actions secrets, Dependabot secrets, and @ryanhelms/* GitHub Packages visibility.
 //
-// Exits 0 silently/cleanly when valid; exits 1 with exact diagnostics when anything is
-// still templated, missing, or out of sync.
+// Exits 0 cleanly when valid; exits 1 with exact diagnostics and remediation commands when
+// anything is still templated, missing, or out of sync.
 
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
@@ -12,6 +13,12 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const PLACEHOLDER_RE = /__[A-Z0-9_]+__|<plugin-name>|<worker>/;
+const DEPENDABOT_SECRET_RE = /\$\{\{\s*secrets\.([A-Z0-9_]+)\s*\}\}/g;
+const DEFAULT_VAULT = {
+  repository: 'ryanhelms/plugin-deploy-vault',
+  file: 'vault/deploy-secrets.enc.json',
+  workflow: 'provision-repo.yml',
+};
 
 function stripJsonc(raw) {
   return raw
@@ -37,6 +44,41 @@ function readJsonc(filePath) {
   }
 }
 
+export function extractRepoSlug(repoUrlOrRemote) {
+  const raw = String(repoUrlOrRemote ?? '').trim();
+  const ssh = raw.match(/^git@github\.com:([^/]+\/[^/]+?)(?:\.git)?$/);
+  if (ssh) return ssh[1];
+  const https = raw.match(/^https?:\/\/github\.com\/([^/]+\/[^/]+?)(?:\.git|\/.*)?$/);
+  if (https) return https[1];
+  if (/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(raw)) return raw;
+  return '';
+}
+
+export function resolveRepoSlug(repoRoot, deployCfg = {}) {
+  try {
+    const raw = execFileSync('git', ['remote', 'get-url', 'origin'], {
+      cwd: repoRoot,
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'ignore'],
+    }).trim();
+    const slug = extractRepoSlug(raw);
+    if (slug) return slug;
+  } catch {
+    // fallback to deploy.config.json repository
+  }
+  return extractRepoSlug(deployCfg?.repository);
+}
+
+export function parseDependabotSecretRefs(dependabotPath) {
+  if (!fs.existsSync(dependabotPath)) return [];
+  const raw = fs.readFileSync(dependabotPath, 'utf8');
+  const names = new Set();
+  for (const match of raw.matchAll(DEPENDABOT_SECRET_RE)) {
+    if (match[1]) names.add(match[1]);
+  }
+  return [...names].sort();
+}
+
 function parseCliArgs(argv) {
   const opts = {
     siteDir: path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..'),
@@ -48,12 +90,38 @@ function parseCliArgs(argv) {
   for (let i = 0; i < argv.length; i += 1) {
     const a = argv[i];
     if (a === '--allow-template') opts.allowTemplate = true;
-    else if (a === '--check-secrets') opts.checkSecrets = true;
+    else if (a === '--check-secrets' || a === '--check-github') opts.checkSecrets = true;
     else if (a === '--skip-rulebook') opts.skipRulebook = true;
     else if (a === '--json') opts.json = true;
     else if (a === '--site-dir' && argv[i + 1]) opts.siteDir = path.resolve(argv[++i]);
   }
   return opts;
+}
+
+function checkPrivateOrgPackages(owner, orgDepNames) {
+  if (!owner || orgDepNames.length === 0) return { checked: false, privatePackages: [] };
+  try {
+    const out = execFileSync(
+      'gh',
+      ['api', `users/${owner}/packages?package_type=npm`, '--jq', '.[] | [.name, .visibility] | @tsv'],
+      { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] },
+    );
+    const visibilityByName = new Map();
+    for (const line of out.trim().split(/\r?\n/).filter(Boolean)) {
+      const [name, vis] = line.split('\t');
+      if (name && vis) visibilityByName.set(name, vis);
+    }
+    const privatePackages = [];
+    for (const fullName of orgDepNames) {
+      const pkgName = fullName.replace(/^@[^/]+\//, '');
+      if (visibilityByName.get(pkgName) === 'private') {
+        privatePackages.push(fullName);
+      }
+    }
+    return { checked: true, privatePackages };
+  } catch {
+    return { checked: false, privatePackages: [] };
+  }
 }
 
 export function validateDeployConfig({
@@ -70,6 +138,7 @@ export function validateDeployConfig({
   const errors = [];
   const warnings = [];
   const checks = [];
+  const remediationCommands = [];
 
   const deployCfgPath = path.join(absSite, 'deploy.config.json');
   const deployCfg = readJson(deployCfgPath);
@@ -82,11 +151,25 @@ export function validateDeployConfig({
       needsUserAction: true,
       repoRoot,
       siteDir: absSite,
+      repoSlug: resolveRepoSlug(repoRoot, {}),
+      vault: DEFAULT_VAULT,
+      missingSecrets: [],
+      missingActionsSecrets: [],
+      missingDependabotSecrets: [],
+      privateOrgPackages: [],
+      remediationCommands,
       errors,
       warnings,
       checks,
     };
   }
+
+  const vault = {
+    repository: deployCfg.vault?.repository || DEFAULT_VAULT.repository,
+    file: deployCfg.vault?.file || DEFAULT_VAULT.file,
+    workflow: deployCfg.vault?.workflow || DEFAULT_VAULT.workflow,
+  };
+  const repoSlug = resolveRepoSlug(repoRoot, deployCfg);
 
   const rawDeployText = fs.readFileSync(deployCfgPath, 'utf8');
   const hasPlaceholders = PLACEHOLDER_RE.test(rawDeployText);
@@ -102,6 +185,7 @@ export function validateDeployConfig({
       ok: true,
       configured: deployCfg.configured === true,
       templateMode: Boolean(needsConfiguration && allowTemplate),
+      vault: vault.repository,
     });
   }
 
@@ -182,16 +266,19 @@ export function validateDeployConfig({
   // Validate package.json & @ryanhelms packages
   const pkgPath = path.join(absSite, 'package.json');
   const pkg = readJson(pkgPath);
+  const orgScope = deployCfg.orgDeps?.scope || '@ryanhelms';
+  let orgDepNames = [];
   if (!pkg || pkg.__parseError) {
     errors.push(`Missing or invalid ${path.relative(repoRoot, pkgPath)}`);
   } else {
     const deps = { ...(pkg.dependencies ?? {}), ...(pkg.devDependencies ?? {}) };
     if (!deps['@ryanhelms/tokens']) errors.push('package.json must depend on @ryanhelms/tokens');
     if (!deps['@ryanhelms/ui']) errors.push('package.json must depend on @ryanhelms/ui');
+    orgDepNames = Object.keys(deps).filter((n) => n.startsWith(`${orgScope}/`)).sort();
     if (!allowTemplate && siteCfg?.version && pkg.version !== siteCfg.version) {
       errors.push(`site package.json version ("${pkg.version}") disagrees with plugin.site.json ("${siteCfg.version}")`);
     }
-    checks.push({ check: 'package-json', ok: true, version: pkg.version });
+    checks.push({ check: 'package-json', ok: true, version: pkg.version, orgDeps: orgDepNames });
   }
 
   // Validate .npmrc
@@ -206,7 +293,7 @@ export function validateDeployConfig({
     checks.push({ check: 'npmrc', ok: true });
   }
 
-  // Cross-check parent plugin manifest when site/ is inside a plugin repository
+  // Cross-check parent plugin manifest & .gitignore when site/ is inside a plugin repository
   if (isSubdirSite) {
     const parentManifest = readJson(parentManifestPath);
     if (parentManifest && !parentManifest.__parseError) {
@@ -224,11 +311,23 @@ export function validateDeployConfig({
       }
       checks.push({ check: 'parent-plugin-manifest', ok: true, name: parentManifest.name, version: parentManifest.version });
     }
+
+    const rootGitignorePath = path.join(repoRoot, '.gitignore');
+    if (fs.existsSync(rootGitignorePath)) {
+      const gi = fs.readFileSync(rootGitignorePath, 'utf8');
+      const missingIgnores = ['site/node_modules/', 'site/dist/', 'site/.wrangler/'].filter((p) => !gi.includes(p));
+      if (missingIgnores.length > 0) {
+        warnings.push(`Root .gitignore missing site build entries: ${missingIgnores.join(', ')}`);
+      }
+    }
   }
 
-  // Validate repo-local self-contained GitHub workflows
+  // Validate repo-local self-contained GitHub workflows & dependabot.yml
   const deployWfPath = path.join(repoRoot, '.github', 'workflows', 'deploy-site.yml');
   const syncDepsWfPath = path.join(repoRoot, '.github', 'workflows', 'sync-ryanhelms-deps.yml');
+  const dependabotPath = path.join(repoRoot, '.github', 'dependabot.yml');
+  const dependabotSecretRefs = parseDependabotSecretRefs(dependabotPath);
+
   if (!fs.existsSync(deployWfPath)) {
     errors.push('Missing local .github/workflows/deploy-site.yml');
   } else {
@@ -250,6 +349,10 @@ export function validateDeployConfig({
       errors.push('.github/workflows/sync-ryanhelms-deps.yml must be self-contained and local');
     }
     checks.push({ check: 'local-sync-deps-workflow', ok: true });
+  }
+
+  if (fs.existsSync(dependabotPath)) {
+    checks.push({ check: 'dependabot-yml', ok: true, secretRefs: dependabotSecretRefs });
   }
 
   // Rulebook hub subscription and drift check
@@ -276,29 +379,94 @@ export function validateDeployConfig({
     }
   }
 
-  // Optional GitHub repository secret check (local via gh CLI)
-  let missingSecrets = [];
+  // Optional GitHub Actions secrets, Dependabot secrets, and @ryanhelms/* package visibility checks
+  let missingActionsSecrets = [];
+  let missingDependabotSecrets = [];
+  let privateOrgPackages = [];
   if (checkSecrets && !allowTemplate) {
-    const required = Array.isArray(deployCfg.requiredSecrets) ? deployCfg.requiredSecrets : [];
-    if (required.length > 0) {
+    const owner = orgScope.replace(/^@/, '');
+    const pkgCheck = checkPrivateOrgPackages(owner, orgDepNames);
+    privateOrgPackages = pkgCheck.privatePackages;
+
+    const configuredActionsRequired = Array.isArray(deployCfg.requiredSecrets)
+      ? deployCfg.requiredSecrets
+      : ['CLOUDFLARE_API_TOKEN', 'CLOUDFLARE_ACCOUNT_ID'];
+    // Only require PACKAGES_READ_TOKEN in Actions if private @ryanhelms/* packages are detected
+    // (or package visibility could not be verified)
+    const effectiveActionsRequired = configuredActionsRequired.filter(
+      (s) => s !== 'PACKAGES_READ_TOKEN' || !pkgCheck.checked || privateOrgPackages.length > 0,
+    );
+    if (privateOrgPackages.length > 0 && !effectiveActionsRequired.includes('PACKAGES_READ_TOKEN')) {
+      effectiveActionsRequired.push('PACKAGES_READ_TOKEN');
+    }
+
+    const configuredDependabotRequired = Array.isArray(deployCfg.requiredDependabotSecrets)
+      ? deployCfg.requiredDependabotSecrets
+      : [];
+    const effectiveDependabotRequired = [...new Set([...configuredDependabotRequired, ...dependabotSecretRefs])].sort();
+
+    if (!repoSlug) {
+      warnings.push('Could not determine GitHub owner/repo slug to verify secrets (ensure git remote origin is set)');
+    } else {
       try {
-        const listed = execFileSync('gh', ['secret', 'list', '--json', 'name', '--jq', '.[].name'], {
-          cwd: repoRoot,
-          encoding: 'utf8',
-          stdio: ['ignore', 'pipe', 'pipe'],
-        })
+        const actionsListed = execFileSync(
+          'gh',
+          ['secret', 'list', '-R', repoSlug, '--json', 'name', '--jq', '.[].name'],
+          { cwd: repoRoot, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] },
+        )
           .trim()
           .split(/\r?\n/)
           .filter(Boolean);
-        const secretSet = new Set(listed);
-        missingSecrets = required.filter((s) => !secretSet.has(s));
-        if (missingSecrets.length > 0) {
-          errors.push(`Missing required GitHub repository secrets: ${missingSecrets.join(', ')}`);
+        const actionsSet = new Set(actionsListed);
+        missingActionsSecrets = effectiveActionsRequired.filter((s) => !actionsSet.has(s));
+
+        if (missingActionsSecrets.length > 0) {
+          const pkgNote =
+            missingActionsSecrets.includes('PACKAGES_READ_TOKEN') && privateOrgPackages.length > 0
+              ? ` (private GitHub Packages: ${privateOrgPackages.join(', ')})`
+              : '';
+          errors.push(`Missing required GitHub Actions secrets on ${repoSlug}: ${missingActionsSecrets.join(', ')}${pkgNote}`);
         } else {
-          checks.push({ check: 'github-secrets', ok: true, verified: required });
+          checks.push({ check: 'github-actions-secrets', ok: true, verified: effectiveActionsRequired });
+        }
+
+        const vendorWfPath = path.join(repoRoot, '.github', 'workflows', 'vendor.yml');
+        if (fs.existsSync(vendorWfPath) && !actionsSet.has('APP_PRIVATE_KEY')) {
+          warnings.push(`Actions secret APP_PRIVATE_KEY is missing on ${repoSlug} (needed by .github/workflows/vendor.yml)`);
         }
       } catch {
-        warnings.push('Could not verify GitHub repository secrets via gh CLI (ensure repository remote and gh auth exist)');
+        warnings.push(`Could not verify GitHub Actions secrets for ${repoSlug} via gh CLI`);
+      }
+
+      if (effectiveDependabotRequired.length > 0) {
+        try {
+          const depListed = execFileSync(
+            'gh',
+            ['secret', 'list', '--app', 'dependabot', '-R', repoSlug, '--json', 'name', '--jq', '.[].name'],
+            { cwd: repoRoot, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] },
+          )
+            .trim()
+            .split(/\r?\n/)
+            .filter(Boolean);
+          const depSet = new Set(depListed);
+          missingDependabotSecrets = effectiveDependabotRequired.filter((s) => !depSet.has(s));
+          if (missingDependabotSecrets.length > 0) {
+            errors.push(
+              `Missing required GitHub Dependabot secrets on ${repoSlug}: ${missingDependabotSecrets.join(', ')} (referenced by .github/dependabot.yml)`,
+            );
+          } else {
+            checks.push({ check: 'github-dependabot-secrets', ok: true, verified: effectiveDependabotRequired });
+          }
+        } catch {
+          warnings.push(`Could not verify GitHub Dependabot secrets for ${repoSlug} via gh CLI`);
+        }
+      }
+
+      if (missingActionsSecrets.length > 0 || missingDependabotSecrets.length > 0) {
+        remediationCommands.push(
+          isSubdirSite ? 'npm run setup:github' : 'npm run setup:github',
+          `gh workflow run ${vault.workflow} -R ${vault.repository} -f target_repo=${repoSlug}`,
+        );
       }
     }
   }
@@ -310,10 +478,16 @@ export function validateDeployConfig({
     needsUserAction: !ok,
     repoRoot,
     siteDir: absSite,
+    repoSlug: repoSlug || null,
     pluginName: deployCfg.pluginName,
     workerName: deployCfg.cloudflare?.workerName ?? null,
     customDomain: deployCfg.cloudflare?.customDomain || null,
-    missingSecrets,
+    vault,
+    missingSecrets: missingActionsSecrets,
+    missingActionsSecrets,
+    missingDependabotSecrets,
+    privateOrgPackages,
+    remediationCommands,
     errors,
     warnings,
     checks,
@@ -334,6 +508,10 @@ if (process.argv[1] && path.resolve(process.argv[1]) === path.resolve(fileURLToP
     console.error('[validate-deploy-config] FAILED:');
     for (const e of result.errors) console.error(`  - ${e}`);
     for (const w of result.warnings) console.warn(`  ! WARN: ${w}`);
+    if (result.remediationCommands.length > 0) {
+      console.error('  Remediation:');
+      for (const cmd of result.remediationCommands) console.error(`    ${cmd}`);
+    }
   }
   if (!result.ok) process.exit(1);
 }

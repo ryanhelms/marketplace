@@ -3,7 +3,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { configureDeploy } from '../scripts/configure-deploy.mjs';
-import { validateDeployConfig } from '../scripts/validate-deploy-config.mjs';
+import { setupGithubDeploy } from '../scripts/setup-github-deploy.mjs';
+import { parseDependabotSecretRefs, validateDeployConfig } from '../scripts/validate-deploy-config.mjs';
 
 describe('Local deployment configuration and validation', () => {
   it('blocks unconfigured templated placeholders unless --allow-template is set', () => {
@@ -48,9 +49,10 @@ describe('Local deployment configuration and validation', () => {
       skipRulebook: true,
     });
     expect(res.ok).toBe(true);
+    expect(res.vault?.repository).toBe('ryanhelms/plugin-deploy-vault');
   });
 
-  it('configures templated files to repo-specific values and passes strict validation', () => {
+  it('configures templated files to repo-specific values, writes vault + dependabot config, and passes strict validation', () => {
     const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'site-template-cfg-'));
     try {
       for (const f of ['deploy.config.json', 'wrangler.jsonc', 'plugin.site.json', 'package.json', '.npmrc', 'index.html']) {
@@ -66,10 +68,20 @@ describe('Local deployment configuration and validation', () => {
       expect(res.config.configured).toBe(true);
       expect(res.config.cloudflare.workerName).toBe('my-cool-plugin-site');
       expect(res.config.cloudflare.customDomain).toBe('my-cool-plugin.helms.ai');
+      expect(res.config.vault.repository).toBe('ryanhelms/plugin-deploy-vault');
+      expect(res.config.requiredDependabotSecrets).toContain('PACKAGES_READ_TOKEN');
+
+      const dependabotRefs = parseDependabotSecretRefs(path.join(tmp, '.github', 'dependabot.yml'));
+      expect(dependabotRefs).toEqual(['PACKAGES_READ_TOKEN']);
 
       const validated = validateDeployConfig({ siteDir: tmp, allowTemplate: false, skipRulebook: true });
       expect(validated.ok).toBe(true);
       expect(validated.needsUserAction).toBe(false);
+
+      const plan = setupGithubDeploy({ siteDir: tmp, dryRun: true, env: {} });
+      expect(plan.ok).toBe(true);
+      expect(plan.mode).toBe('dispatch');
+      expect(plan.repoSlug).toBe('ryanhelms/my-cool-plugin');
     } finally {
       fs.rmSync(tmp, { recursive: true, force: true });
     }

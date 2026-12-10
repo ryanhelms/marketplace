@@ -4,9 +4,9 @@ import { addSite, initPlugin } from './scaffold.mjs';
 import { bumpVersion } from './version.mjs';
 import { auditPlugin, deployPlan } from './audit.mjs';
 import { syncDeps, syncRules } from './sync.mjs';
-import { configureRepoDeploy, validateRepoDeploy } from './deploy.mjs';
+import { configureRepoDeploy, setupRepoGithub, validateRepoDeploy } from './deploy.mjs';
 
-const SERVER_INFO = { name: 'plugin-forge', version: '0.2.0' };
+const SERVER_INFO = { name: 'plugin-forge', version: '0.3.0' };
 const PROTOCOL_VERSION = '2025-06-18';
 
 export const TOOLS = [
@@ -68,14 +68,30 @@ export const TOOLS = [
   {
     name: 'forge_validate_deploy',
     description:
-      'Autonomously validate all local deployment configuration (deploy.config.json, wrangler.jsonc, plugin.site.json, package.json, .npmrc, parent plugin manifest parity, local GitHub workflows, rulebook sync, and optional GitHub secrets). When ok is true (needsUserAction: false), proceed without interrupting the user.',
+      'Autonomously validate all local deployment configuration (deploy.config.json, wrangler.jsonc, plugin.site.json, package.json, .npmrc, parent plugin manifest parity, local GitHub workflows, .github/dependabot.yml, rulebook sync, and optional GitHub Actions secrets, Dependabot secrets, and @ryanhelms/* package visibility). When ok is true (needsUserAction: false), proceed without interrupting the user.',
     inputSchema: {
       type: 'object',
       properties: {
         repo_dir: { type: 'string', description: 'Repository directory (defaults to cwd).' },
         allow_template: { type: 'boolean', description: 'Allow sentinel placeholders (only for ryanhelms/plugin-site-template itself).' },
-        check_secrets: { type: 'boolean', description: 'Also verify required GitHub repository secrets via gh CLI.' },
+        check_secrets: { type: 'boolean', description: 'Also verify GitHub Actions secrets, Dependabot secrets, and @ryanhelms/* package visibility via gh CLI.' },
         skip_rulebook: { type: 'boolean', description: 'Skip embedded .rules/sync.mjs --check.' },
+      },
+    },
+  },
+  {
+    name: 'forge_setup_github',
+    description:
+      'Automatically provision missing GitHub Actions secrets (CLOUDFLARE_API_TOKEN, CLOUDFLARE_ACCOUNT_ID, PACKAGES_READ_TOKEN, optional APP_PRIVATE_KEY) and Dependabot secrets (PACKAGES_READ_TOKEN) from the private AES-256-GCM encrypted vault (ryanhelms/plugin-deploy-vault), then re-validate.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        repo_dir: { type: 'string', description: 'Repository directory (defaults to cwd).' },
+        mode: { type: 'string', description: '"auto" (default), "dispatch" (trigger vault GitHub Actions workflow — zero local keys needed), "local" (in-memory decrypt with FORGE_VAULT_KEY), or "env".' },
+        force: { type: 'boolean', description: 'Overwrite existing secrets (for rotation).' },
+        include_vendor: { type: 'boolean', description: 'Explicitly include or exclude APP_PRIVATE_KEY (auto-detected from vendor.yml by default).' },
+        wait: { type: 'boolean', description: 'Wait for vault workflow dispatch and re-validate secrets (default: true).' },
+        dry_run: { type: 'boolean', description: 'Preview provisioning plan without mutating GitHub secrets.' },
       },
     },
   },
@@ -189,6 +205,15 @@ export function executeTool(name, args = {}) {
         allowTemplate: Boolean(args.allow_template),
         checkSecrets: Boolean(args.check_secrets),
         skipRulebook: Boolean(args.skip_rulebook),
+      });
+    case 'forge_setup_github':
+      return setupRepoGithub({
+        repoDir: cwd,
+        mode: args.mode || 'auto',
+        force: Boolean(args.force),
+        includeVendor: args.include_vendor,
+        wait: args.wait ?? true,
+        dryRun: Boolean(args.dry_run),
       });
     case 'forge_bump_version':
       return bumpVersion({

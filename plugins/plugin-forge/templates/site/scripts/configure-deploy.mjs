@@ -143,9 +143,15 @@ jobs:
         working-directory: \${{ env.SITE_PATH }}
         run: |
           if [ -f package-lock.json ]; then
-            npm ci --no-audit --no-fund
+            npm ci --no-audit --no-fund || {
+              echo "::error::npm ci failed. If @ryanhelms/* returned 403 read_package, provision PACKAGES_READ_TOKEN from ryanhelms/plugin-deploy-vault (run: npm run setup:github) or grant Actions read access on the package."
+              exit 1
+            }
           else
-            npm install --no-audit --no-fund
+            npm install --no-audit --no-fund || {
+              echo "::error::npm install failed. If @ryanhelms/* returned 403 read_package, provision PACKAGES_READ_TOKEN from ryanhelms/plugin-deploy-vault (run: npm run setup:github) or grant Actions read access on the package."
+              exit 1
+            }
           fi
 
       - name: Typecheck, test, and build static website
@@ -176,13 +182,19 @@ jobs:
             console.log("Verified dist/version.json:", v);
           '
 
-      - name: Warn when Cloudflare token is missing
-        if: github.event_name != 'pull_request' && github.repository != 'ryanhelms/plugin-site-template' && env.CF_TOKEN == ''
+      - name: Verify Cloudflare deployment secrets on main
+        if: github.event_name != 'pull_request' && github.repository != 'ryanhelms/plugin-site-template'
         run: |
-          echo "::warning::CLOUDFLARE_API_TOKEN secret is not set; static site built and verified, but Cloudflare deploy was skipped."
+          MISSING=()
+          [ -z "$CF_TOKEN" ] && MISSING+=("CLOUDFLARE_API_TOKEN")
+          [ -z "$CF_ACCOUNT" ] && MISSING+=("CLOUDFLARE_ACCOUNT_ID")
+          if [ "\${#MISSING[@]}" -gt 0 ]; then
+            echo "::error::Missing Cloudflare secret(s): \${MISSING[*]}. Run 'npm run setup:github' locally or dispatch 'provision-repo.yml' in ryanhelms/plugin-deploy-vault for $GITHUB_REPOSITORY."
+            exit 1
+          fi
 
       - name: Deploy to Cloudflare Workers Static Assets
-        if: github.event_name != 'pull_request' && github.repository != 'ryanhelms/plugin-site-template' && env.CF_TOKEN != ''
+        if: github.event_name != 'pull_request' && github.repository != 'ryanhelms/plugin-site-template'
         working-directory: \${{ env.SITE_PATH }}
         env:
           CLOUDFLARE_API_TOKEN: \${{ secrets.CLOUDFLARE_API_TOKEN }}
@@ -247,7 +259,10 @@ jobs:
       - name: Check for newer @ryanhelms/* packages
         id: check
         run: |
-          node "${scriptPath}" --dirs "$SYNC_DIRS" --scope "@ryanhelms" --github-output "$GITHUB_OUTPUT"
+          node "${scriptPath}" --dirs "$SYNC_DIRS" --scope "@ryanhelms" --github-output "$GITHUB_OUTPUT" || {
+            echo "::error::Failed querying @ryanhelms/* GitHub Packages. Provision PACKAGES_READ_TOKEN from ryanhelms/plugin-deploy-vault (run: npm run setup:github)."
+            exit 1
+          }
 
       - name: Refresh lockfiles and verify builds
         if: steps.check.outputs.updated == 'true'
@@ -303,6 +318,47 @@ jobs:
               --body "Automatically updates @ryanhelms/* packages to their latest GitHub Packages versions: \${SUMMARY}"
           fi
 `;
+}
+
+export function renderDependabotConfig({ sitePath = '.' } = {}) {
+  const siteRel = sitePath === '.' ? '.' : sitePath.replace(/^\/+|\/+$/g, '');
+  const siteBlock =
+    siteRel !== '.'
+      ? `  - package-ecosystem: npm
+    directory: /${siteRel}
+    registries:
+      - github-packages
+    schedule:
+      interval: daily
+    groups:
+      ryanhelms-packages:
+        patterns:
+          - "@ryanhelms/*"
+    commit-message:
+      prefix: "chore(deps)"
+`
+      : '';
+  return `version: 2
+registries:
+  github-packages:
+    type: npm-registry
+    url: https://npm.pkg.github.com
+    replaces-base: false
+    token: \${{secrets.PACKAGES_READ_TOKEN}}
+updates:
+  - package-ecosystem: npm
+    directory: /
+    registries:
+      - github-packages
+    schedule:
+      interval: daily
+    groups:
+      ryanhelms-packages:
+        patterns:
+          - "@ryanhelms/*"
+    commit-message:
+      prefix: "chore(deps)"
+${siteBlock}`;
 }
 
 export function configureDeploy({
@@ -383,7 +439,13 @@ export function configureDeploy({
       dirs: resolvedDirs,
       commitMode: resolvedCommitMode,
     },
-    requiredSecrets: ['CLOUDFLARE_API_TOKEN', 'CLOUDFLARE_ACCOUNT_ID'],
+    vault: {
+      repository: existingDeploy.vault?.repository || 'ryanhelms/plugin-deploy-vault',
+      file: existingDeploy.vault?.file || 'vault/deploy-secrets.enc.json',
+      workflow: existingDeploy.vault?.workflow || 'provision-repo.yml',
+    },
+    requiredSecrets: ['CLOUDFLARE_API_TOKEN', 'CLOUDFLARE_ACCOUNT_ID', 'PACKAGES_READ_TOKEN'],
+    requiredDependabotSecrets: ['PACKAGES_READ_TOKEN'],
   };
 
   const routesLine = resolvedDomain
@@ -435,6 +497,14 @@ export function configureDeploy({
     ...existingPkg,
     name: `${inferredName}-site`,
     version,
+    scripts: {
+      ...(existingPkg.scripts ?? {}),
+      'validate:deploy': existingPkg.scripts?.['validate:deploy'] || 'node scripts/validate-deploy-config.mjs',
+      'validate:deploy:secrets':
+        existingPkg.scripts?.['validate:deploy:secrets'] || 'node scripts/validate-deploy-config.mjs --check-secrets',
+      'configure:deploy': existingPkg.scripts?.['configure:deploy'] || 'node scripts/configure-deploy.mjs',
+      'setup:github': existingPkg.scripts?.['setup:github'] || 'node scripts/setup-github-deploy.mjs',
+    },
   };
 
   const touched = [];
@@ -477,6 +547,10 @@ export function configureDeploy({
       'utf8',
     );
     touched.push('.github/workflows/sync-ryanhelms-deps.yml');
+
+    const dependabotPath = path.join(repoRoot, '.github', 'dependabot.yml');
+    fs.writeFileSync(dependabotPath, renderDependabotConfig({ sitePath: sitePathRel }), 'utf8');
+    touched.push('.github/dependabot.yml');
   }
 
   const validation = dryRun

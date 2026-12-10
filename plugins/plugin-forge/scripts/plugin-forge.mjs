@@ -4,7 +4,7 @@ import { addSite, initPlugin } from '../lib/scaffold.mjs';
 import { bumpVersion } from '../lib/version.mjs';
 import { auditPlugin, deployPlan } from '../lib/audit.mjs';
 import { syncDeps, syncRules } from '../lib/sync.mjs';
-import { configureRepoDeploy, validateRepoDeploy } from '../lib/deploy.mjs';
+import { configureRepoDeploy, setupRepoGithub, validateRepoDeploy } from '../lib/deploy.mjs';
 import { serveMcp } from '../lib/mcp.mjs';
 
 function parseArgs(argv) {
@@ -48,6 +48,7 @@ function usage() {
       '  plugin-forge add-site [--repo <dir>] [--custom-domain <host>] [--worker-name <name>] [--overwrite] [--no-rulebook] [--dry-run]',
       '  plugin-forge configure-deploy [--repo <dir>] [--name <slug>] [--domain <host>] [--worker <name>] [--dirs ".,site"] [--commit-mode pr|direct] [--dry-run]',
       '  plugin-forge validate-deploy [--repo <dir>] [--check-secrets] [--allow-template]',
+      '  plugin-forge setup-github [--repo <dir>] [--mode auto|dispatch|local|env] [--force] [--include-vendor|--no-vendor] [--no-wait] [--dry-run]',
       '  plugin-forge bump <patch|minor|major|X.Y.Z> [--repo <dir>] [--note <text>] [--dry-run]',
       '  plugin-forge audit [--repo <dir>] [--validate] [--check-secrets]',
       '  plugin-forge sync-rules [--repo <dir>] [--check] [--fetch]',
@@ -118,6 +119,19 @@ if (!cmd || cmd === 'help' || cmd === '--help') {
       allowTemplate: Boolean(flags['allow-template']),
       checkSecrets: Boolean(flags['check-secrets']),
       skipRulebook: Boolean(flags['skip-rulebook']),
+    }),
+  );
+} else if (cmd === 'setup-github') {
+  const includeVendor = flags['no-vendor'] ? false : flags['include-vendor'] ? true : undefined;
+  out(
+    setupRepoGithub({
+      repoDir: flags.repo || positionals[0] || process.cwd(),
+      mode: flags.mode || 'auto',
+      force: Boolean(flags.force),
+      includeVendor,
+      wait: !flags['no-wait'],
+      dryRun: Boolean(flags['dry-run']),
+      vaultFile: flags['vault-file'],
     }),
   );
 } else if (cmd === 'bump') {

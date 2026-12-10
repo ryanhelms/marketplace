@@ -447,10 +447,61 @@ export function addSite({
   };
   writeJson(path.join(siteDir, 'plugin.site.json'), siteConfig, dryRun, written);
 
-  // Dependabot config for @ryanhelms/*
-  const dependabot = path.join(absRepo, '.github', 'dependabot.yml');
-  if (overwrite || !fs.existsSync(dependabot)) {
-    writeText(dependabot, renderDependabotYml({ withSite: true }), dryRun, written);
+  // Ensure root .gitignore ignores site build & wrangler outputs
+  const rootGitignorePath = path.join(absRepo, '.gitignore');
+  const siteIgnoreEntries = ['site/node_modules/', 'site/dist/', 'site/.wrangler/', 'site/.hallmark/'];
+  if (!dryRun) {
+    const existingGi = fs.existsSync(rootGitignorePath) ? fs.readFileSync(rootGitignorePath, 'utf8') : '';
+    const missingEntries = siteIgnoreEntries.filter((e) => !existingGi.includes(e));
+    if (missingEntries.length > 0) {
+      const prefix = existingGi && !existingGi.endsWith('\n') ? `${existingGi}\n` : existingGi;
+      fs.writeFileSync(rootGitignorePath, `${prefix}${missingEntries.join('\n')}\n`, 'utf8');
+      written.push(rootGitignorePath);
+    }
+  }
+
+  // Wire convenience scripts into root package.json when present (without clobbering existing scripts)
+  const rootPkgPath = path.join(absRepo, 'package.json');
+  if (!dryRun && fs.existsSync(rootPkgPath)) {
+    try {
+      const rootPkg = JSON.parse(fs.readFileSync(rootPkgPath, 'utf8'));
+      const desiredScripts = {
+        'check:rules': 'node .rules/sync.mjs --check',
+        'validate:deploy': 'node site/scripts/validate-deploy-config.mjs --site-dir site',
+        'validate:deploy:secrets': 'node site/scripts/validate-deploy-config.mjs --site-dir site --check-secrets',
+        'setup:github': 'node site/scripts/setup-github-deploy.mjs --site-dir site',
+        'site:dev': 'npm --prefix site run dev',
+        'site:build': 'npm --prefix site run build',
+        'site:test': 'npm --prefix site run typecheck && npm --prefix site test && npm --prefix site run build',
+      };
+      rootPkg.scripts = rootPkg.scripts || {};
+      let pkgChanged = false;
+      for (const [k, v] of Object.entries(desiredScripts)) {
+        if (!rootPkg.scripts[k]) {
+          rootPkg.scripts[k] = v;
+          pkgChanged = true;
+        }
+      }
+      if (pkgChanged) {
+        fs.writeFileSync(rootPkgPath, `${JSON.stringify(rootPkg, null, 2)}\n`, 'utf8');
+        written.push(rootPkgPath);
+      }
+    } catch {
+      // ignore invalid package.json
+    }
+  }
+
+  // Ensure ci.yml exists or report whether an existing ci.yml should add site validation
+  const ciWfPath = path.join(absRepo, '.github', 'workflows', 'ci.yml');
+  let ciIntegrationNote = null;
+  if (!fs.existsSync(ciWfPath)) {
+    writeText(ciWfPath, renderCiWorkflow({ withSite: true }), dryRun, written);
+  } else {
+    const ciText = fs.readFileSync(ciWfPath, 'utf8');
+    if (!ciText.includes('validate-deploy-config.mjs') || !ciText.includes('site/plugin.site.json')) {
+      ciIntegrationNote =
+        'Existing .github/workflows/ci.yml found; consider adding site/package.json + site/plugin.site.json version parity and `node site/scripts/validate-deploy-config.mjs --site-dir site`.';
+    }
   }
 
   // Sync rulebook first so deploy validation can verify projections
@@ -460,7 +511,7 @@ export function addSite({
   }
 
   // Configure all repo-local deployment files (deploy.config.json, wrangler.jsonc,
-  // local self-contained .github/workflows/deploy-site.yml & sync-ryanhelms-deps.yml)
+  // .github/dependabot.yml, local self-contained .github/workflows/deploy-site.yml & sync-ryanhelms-deps.yml)
   // and immediately validate them!
   const deployConfigResult = dryRun
     ? { ok: true, dryRun: true }
@@ -487,6 +538,7 @@ export function addSite({
     workerName: resolvedWorker,
     customDomain: customDomain || null,
     filesWritten: written.length,
+    ciIntegrationNote,
     rulebook: rulebookResult,
     deployConfig: deployConfigResult,
   };
@@ -601,6 +653,8 @@ export function initPlugin({
         ...(withSite
           ? {
               'validate:deploy': 'node site/scripts/validate-deploy-config.mjs --site-dir site',
+              'validate:deploy:secrets': 'node site/scripts/validate-deploy-config.mjs --site-dir site --check-secrets',
+              'setup:github': 'node site/scripts/setup-github-deploy.mjs --site-dir site',
               'site:dev': 'npm --prefix site run dev',
               'site:build': 'npm --prefix site run build',
               'site:test': 'npm --prefix site run typecheck && npm --prefix site test && npm --prefix site run build',
@@ -688,7 +742,7 @@ npm run check:rules
 
   writeText(
     path.join(absDir, '.gitignore'),
-    `node_modules/\ndist/\ncoverage/\n.wrangler/\n.wrangler-ci.json\nsite/node_modules/\nsite/dist/\nsite/.wrangler/\nsite/.wrangler-ci.json\n.env\n.env.*\n.DS_Store\n`,
+    `node_modules/\ndist/\ncoverage/\n.wrangler/\n.wrangler-ci.json\nsite/node_modules/\nsite/dist/\nsite/.wrangler/\nsite/.wrangler-ci.json\nsite/.hallmark/\n.env\n.env.*\n.DS_Store\n`,
     dryRun,
     written,
   );
@@ -725,12 +779,13 @@ npm run check:rules
     site: siteResult,
     rulebook: rulebookResult,
     requiredSecrets: [
-      'APP_PRIVATE_KEY (marketplace-vendoring GitHub App)',
+      'Provision automatically from ryanhelms/plugin-deploy-vault via `npm run setup:github` (or `plugin-forge setup-github`)',
+      'APP_PRIVATE_KEY (Actions: marketplace-vendoring GitHub App)',
       ...(withSite
         ? [
-            'CLOUDFLARE_API_TOKEN (Cloudflare Workers Scripts Edit)',
-            'CLOUDFLARE_ACCOUNT_ID (Cloudflare Account ID)',
-            'PACKAGES_READ_TOKEN (read:packages for @ryanhelms/tokens & @ryanhelms/ui, or grant Actions access)',
+            'CLOUDFLARE_API_TOKEN (Actions: Cloudflare Workers Scripts Edit)',
+            'CLOUDFLARE_ACCOUNT_ID (Actions: Cloudflare Account ID)',
+            'PACKAGES_READ_TOKEN (Actions + Dependabot: read:packages for @ryanhelms/tokens & @ryanhelms/ui)',
           ]
         : []),
     ],

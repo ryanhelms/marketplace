@@ -14,7 +14,9 @@
     "test": "vitest run",
     "check:rules": "node .rules/sync.mjs --check",
     "validate:deploy": "node scripts/validate-deploy-config.mjs",
+    "validate:deploy:secrets": "node scripts/validate-deploy-config.mjs --check-secrets",
     "configure:deploy": "node scripts/configure-deploy.mjs",
+    "setup:github": "node scripts/setup-github-deploy.mjs",
     "sync:deps": "node scripts/sync-ryanhelms-deps.mjs",
     "deploy": "npm run validate:deploy && npm run build && wrangler deploy"
   },

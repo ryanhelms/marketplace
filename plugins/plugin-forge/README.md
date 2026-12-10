@@ -34,7 +34,7 @@ Copy `plugins/plugin-forge` from `ryanhelms/marketplace` into `~/.gemini/config/
 1. **Multi-harness scaffolding (`forge_init_plugin`):** Generates Claude Code, Codex, and Antigravity manifests, `vendor.json`, CI, local `vendor.yml`, and self-contained local site workflows.
 2. **Self-contained Cloudflare plugin websites (`forge_add_site`):** Stamps `site/` from the React + Vite + `@ryanhelms/tokens` + `@ryanhelms/ui` template (`ryanhelms/plugin-site-template`), with all GitHub deployment workflows (`deploy-site.yml`, `sync-ryanhelms-deps.yml`), `deploy.config.json`, and scripts living directly inside the repo.
 3. **Autonomous pre-first-deploy configuration (`forge_configure_deploy`):** Automatically converts every templated placeholder across `deploy.config.json`, `wrangler.jsonc`, `plugin.site.json`, `package.json`, `index.html`, and local `.github/workflows/*.yml` to exact repo-specific values before first deployment.
-4. **Silent every-deploy validation (`forge_validate_deploy`):** Validates cross-file config alignment, zero placeholders, no hardcoded `account_id`, rulebook sync, and optional GitHub secrets before every deployment — proceeding silently when green and interrupting only when something is wrong or out of place.
+4. **Silent every-deploy validation & encrypted vault provisioning (`forge_validate_deploy`, `forge_setup_github`):** Validates cross-file config alignment, zero placeholders, no hardcoded `account_id`, rulebook sync, GitHub Actions secrets, Dependabot secrets, and `@ryanhelms/*` package access before every deployment. Automatically provisions missing secrets from the private AES-256-GCM encrypted [`ryanhelms/plugin-deploy-vault`](https://github.com/ryanhelms/plugin-deploy-vault) (no local secret files required — survives local machine loss) and proceeds silently once green.
 5. **Shared rulebook hub & `@ryanhelms/*` package sync (`forge_sync_rules`, `forge_sync_deps`):** Subscribes `.rules/` to [`ryanhelms/plugin-rulebook-hub`](https://github.com/ryanhelms/plugin-rulebook-hub) and tracks latest `@ryanhelms/tokens`, `@ryanhelms/ui`, `@ryanhelms/okf`, and `@ryanhelms/mcp-kit` packages.
 6. **Lockstep versioning & pre-release audit (`forge_bump_version`, `forge_audit`, `forge_deploy_plan`):** Keeps all plugin + site manifests version-aligned and runs staged `claude plugin validate --strict`.
 
@@ -56,6 +56,7 @@ Run via MCP (`plugin-forge` stdio server) or CLI (`node scripts/plugin-forge.mjs
 - `forge_add_site` / `add-site`
 - `forge_configure_deploy` / `configure-deploy`
 - `forge_validate_deploy` / `validate-deploy`
+- `forge_setup_github` / `setup-github`
 - `forge_bump_version` / `bump`
 - `forge_audit` / `audit`
 - `forge_sync_rules` / `sync-rules`

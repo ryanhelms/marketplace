@@ -169,15 +169,20 @@ export function auditPlugin({ repoDir, runValidate = false, checkSecrets = false
     deployValidation,
     claudeValidate,
     requiredSecrets: [
-      { name: 'APP_PRIVATE_KEY', purpose: 'Vendors plugin PRs into ryanhelms/marketplace via marketplace-vendoring GitHub App' },
+      { name: 'APP_PRIVATE_KEY', scope: 'actions', purpose: 'Vendors plugin PRs into ryanhelms/marketplace via marketplace-vendoring GitHub App' },
       ...(hasSite
         ? [
-            { name: 'CLOUDFLARE_API_TOKEN', purpose: 'Deploys local site/ to Cloudflare Workers Static Assets on push to main' },
-            { name: 'CLOUDFLARE_ACCOUNT_ID', purpose: 'Cloudflare Account ID (kept out of public wrangler.jsonc)' },
-            { name: 'PACKAGES_READ_TOKEN', purpose: 'Reads @ryanhelms/tokens & @ryanhelms/ui from GitHub Packages (optional if Actions access is granted)' },
+            { name: 'CLOUDFLARE_API_TOKEN', scope: 'actions', purpose: 'Deploys local site/ to Cloudflare Workers Static Assets on push to main' },
+            { name: 'CLOUDFLARE_ACCOUNT_ID', scope: 'actions', purpose: 'Cloudflare Account ID (kept out of public wrangler.jsonc)' },
+            { name: 'PACKAGES_READ_TOKEN', scope: 'actions+dependabot', purpose: 'Reads @ryanhelms/tokens & @ryanhelms/ui from GitHub Packages (Actions + Dependabot)' },
           ]
         : []),
     ],
+    vault: deployValidation?.vault ?? {
+      repository: 'ryanhelms/plugin-deploy-vault',
+      file: 'vault/deploy-secrets.enc.json',
+      workflow: 'provision-repo.yml',
+    },
   };
 }
 
@@ -196,6 +201,13 @@ export function deployPlan({ repoDir, checkSecrets = false }) {
   const steps = [];
   if (audit.needsConfiguration) {
     steps.push('Run forge_configure_deploy to replace all templated deployment values with repo-specific configuration.');
+  }
+  const missingActions = audit.deployValidation?.missingActionsSecrets ?? [];
+  const missingDependabot = audit.deployValidation?.missingDependabotSecrets ?? [];
+  if (missingActions.length > 0 || missingDependabot.length > 0) {
+    steps.push(
+      'Run forge_setup_github (or `npm run setup:github`) to provision missing GitHub Actions and Dependabot secrets from ryanhelms/plugin-deploy-vault.',
+    );
   }
   if (audit.errors.length > 0) {
     steps.push('Fix all audit/deploy validation errors before releasing.');
