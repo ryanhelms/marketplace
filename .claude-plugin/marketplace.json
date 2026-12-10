@@ -4,7 +4,7 @@
     "name": "ryanhelms"
   },
   "metadata": {
-    "description": "Public Claude Code plugins: agent messaging, local LLM routing, MCP App development and Claude Code mod development.",
+    "description": "Public multi-harness plugins: agent messaging, session coordination, local LLM routing, MCP App development, Claude Code mod development, and cross-harness rules management.",
     "version": "1.8.0"
   },
   "plugins": [

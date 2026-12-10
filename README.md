@@ -4,11 +4,11 @@ A public Claude Code plugin marketplace.
 
 ## Plugins
 
-- **agent-bus**: a local message bus for agents (envelope, adapters, rooms, router, ticket-record queue, watcher). Source: [ryanhelms/agent-bus](https://github.com/ryanhelms/agent-bus). Tested in its own CI and vendored here, keeping its version because its MCP launcher pins it.
+- **agent-bus**: transport-only multi-agent communication bus powered by a single-binary Go runtime and embedded NATS JetStream + TLS (or external team broker), with rooms, versioned protocols, and multi-harness onboarding (Claude Code, Codex, Antigravity). Source: [ryanhelms/agent-bus](https://github.com/ryanhelms/agent-bus). Tested in its own CI and vendored here as a thin launcher that downloads and verifies its signed binary.
 - **harness-coordinator**: a live board and coordinator for local agent sessions (Claude Code, Codex, Aider and others), with terminal mirroring, notifications, signed cross-session hands and agent-bus briefs. Source: [ryanhelms/harness-coordinator](https://github.com/ryanhelms/harness-coordinator). Tested in its own CI and vendored here.
 - **harness-router**: a local Go LLM routing gateway for coding harnesses, with protocol adapters, a live observability dashboard and a setup and calibration skill. Source: [ryanhelms/harness-router](https://github.com/ryanhelms/harness-router). Vendored here as a thin wrapper that downloads its checksum-pinned binary from the matching release.
-- **mcp-app-developer**: build MCP Apps, with ten skills and a knowledge bundle on the MCP Apps extension, ext-apps, AG-UI and CopilotKit. Built in CI and vendored here.
-- **modsmith**: build Claude Code mods. Source: [ryanhelms/modsmith](https://github.com/ryanhelms/modsmith). Built in CI and vendored here.
+- **mcp-app-developer**: build MCP Apps, with ten skills, an OKF 0.2 knowledge bundle (89 concepts) on the MCP Apps extension, ext-apps, AG-UI and CopilotKit, and an MCP server with MCP App views. Built in CI from a private authoring repo and vendored here.
+- **modsmith**: build Claude Code mods, with source-tiered API/community knowledge, live search of claudemod.com and GitHub, attributed code reuse, and MCP App views. Source: [ryanhelms/modsmith](https://github.com/ryanhelms/modsmith). Built in CI and vendored here.
 - **rulebook**: canonical cross-harness rules manager for Claude Code, OpenAI Codex, and Google Antigravity, with project and global installations, optional centralized hub repositories, six management skills, bundled per-provider rules and plugin reference docs, and a zero-dependency stdio MCP server. Source: [ryanhelms/rulebook](https://github.com/ryanhelms/rulebook). Tested in its own CI and vendored here.
 
 ## Install
