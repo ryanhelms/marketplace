@@ -1,16 +1,14 @@
 {
   "name": "agent-bus",
-  "version": "1.4.0",
-  "description": "Send, receive and acknowledge routed agent messages through the Agent Bus CLI.",
+  "version": "2.0.0",
+  "description": "Transport-only multi-agent communication bus powered by the single-binary Go runtime and NATS JetStream",
   "author": {
-    "name": "ryanhelms"
+    "name": "ryanhelms",
+    "url": "https://github.com/ryanhelms/agent-bus"
   },
+  "repository": "https://github.com/ryanhelms/agent-bus",
+  "license": "MIT",
   "skills": "./skills/",
-  "mcpServers": "./.mcp.json",
-  "interface": {
-    "displayName": "Agent Bus",
-    "shortDescription": "Coordinate agents through shared rooms and inboxes",
-    "developerName": "ryanhelms"
-  },
-  "hooks": "./hooks/codex.json"
+  "hooks": "./hooks/codex.json",
+  "mcpServers": "./.mcp.json"
 }
