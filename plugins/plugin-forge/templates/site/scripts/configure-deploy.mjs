@@ -300,7 +300,7 @@ jobs:
               --base main \\
               --head "$BRANCH" \\
               --title "chore(deps): sync @ryanhelms packages" \\
-              --body "Automatically updates \`@ryanhelms/*\` packages to their latest GitHub Packages versions:\n\n- \${SUMMARY}"
+              --body "Automatically updates @ryanhelms/* packages to their latest GitHub Packages versions: \${SUMMARY}"
           fi
 `;
 }
