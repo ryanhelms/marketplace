@@ -7,6 +7,13 @@ All notable changes to this project are documented here. Versions follow
 
 ## [Unreleased]
 
+## [1.13.0] - 2026-12-10
+
+### Added
+
+- deploy plugin-forge 0.3.0 (08255dd)
+  Vendors plugin-forge 0.3.0 from ryanhelms/plugin-forge@edf5d9f with encrypted plugin-deploy-vault secret provisioning (forge_setup_github), Dependabot secret checks, and @ryanhelms/* package visibility validation.
+
 ## [1.12.3] - 2026-12-10
 
 ### Fixed
