@@ -1,7 +1,7 @@
 {
   "name": "plugin-forge",
   "displayName": "Plugin Forge",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "End-to-end plugin development and deployment toolkit for ryanhelms/marketplace: scaffold multi-harness plugins, versioned React+Vite Cloudflare static websites on @ryanhelms/tokens and @ryanhelms/ui, synced plugin-rulebook-hub rules, lockstep versioning, and automated deploys.",
   "author": "ryanhelms",
   "repository": "https://github.com/ryanhelms/plugin-forge",

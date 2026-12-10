@@ -4,6 +4,7 @@ import { addSite, initPlugin } from '../lib/scaffold.mjs';
 import { bumpVersion } from '../lib/version.mjs';
 import { auditPlugin, deployPlan } from '../lib/audit.mjs';
 import { syncDeps, syncRules } from '../lib/sync.mjs';
+import { configureRepoDeploy, validateRepoDeploy } from '../lib/deploy.mjs';
 import { serveMcp } from '../lib/mcp.mjs';
 
 function parseArgs(argv) {
@@ -39,17 +40,19 @@ function out(result) {
 function usage() {
   process.stdout.write(
     [
-      'plugin-forge — multi-harness plugin scaffolding, Cloudflare website, rulebook, and release toolkit',
+      'plugin-forge — multi-harness plugin scaffolding, self-contained Cloudflare website, rulebook, and release toolkit',
       '',
       'Usage:',
       '  plugin-forge mcp',
       '  plugin-forge init <dir> --name <slug> [--display-name <title>] [--description <text>] [--custom-domain <host>] [--no-site] [--no-rulebook] [--dry-run]',
       '  plugin-forge add-site [--repo <dir>] [--custom-domain <host>] [--worker-name <name>] [--overwrite] [--no-rulebook] [--dry-run]',
+      '  plugin-forge configure-deploy [--repo <dir>] [--name <slug>] [--domain <host>] [--worker <name>] [--dirs ".,site"] [--commit-mode pr|direct] [--dry-run]',
+      '  plugin-forge validate-deploy [--repo <dir>] [--check-secrets] [--allow-template]',
       '  plugin-forge bump <patch|minor|major|X.Y.Z> [--repo <dir>] [--note <text>] [--dry-run]',
-      '  plugin-forge audit [--repo <dir>] [--validate]',
+      '  plugin-forge audit [--repo <dir>] [--validate] [--check-secrets]',
       '  plugin-forge sync-rules [--repo <dir>] [--check] [--fetch]',
       '  plugin-forge sync-deps [--repo <dir>] [--dirs ".,site"] [--dry-run]',
-      '  plugin-forge deploy-plan [--repo <dir>]',
+      '  plugin-forge deploy-plan [--repo <dir>] [--check-secrets]',
       '',
     ].join('\n'),
   );
@@ -89,7 +92,32 @@ if (!cmd || cmd === 'help' || cmd === '--help') {
       workerName: flags['worker-name'] || '',
       overwrite: Boolean(flags.overwrite),
       withRulebook: !flags['no-rulebook'],
+      orgDepDirs: flags.dirs ? String(flags.dirs).split(',').map((s) => s.trim()).filter(Boolean) : undefined,
+      commitMode: flags['commit-mode'],
       dryRun: Boolean(flags['dry-run']),
+    }),
+  );
+} else if (cmd === 'configure-deploy') {
+  out(
+    configureRepoDeploy({
+      repoDir: flags.repo || positionals[0] || process.cwd(),
+      pluginName: flags.name,
+      displayName: flags['display-name'],
+      repository: flags.repository,
+      workerName: flags.worker || flags['worker-name'],
+      customDomain: flags.domain ?? flags['custom-domain'],
+      orgDepDirs: flags.dirs ? String(flags.dirs).split(',').map((s) => s.trim()).filter(Boolean) : undefined,
+      commitMode: flags['commit-mode'],
+      dryRun: Boolean(flags['dry-run']),
+    }),
+  );
+} else if (cmd === 'validate-deploy') {
+  out(
+    validateRepoDeploy({
+      repoDir: flags.repo || positionals[0] || process.cwd(),
+      allowTemplate: Boolean(flags['allow-template']),
+      checkSecrets: Boolean(flags['check-secrets']),
+      skipRulebook: Boolean(flags['skip-rulebook']),
     }),
   );
 } else if (cmd === 'bump') {
@@ -111,6 +139,7 @@ if (!cmd || cmd === 'help' || cmd === '--help') {
     auditPlugin({
       repoDir: flags.repo || positionals[0] || process.cwd(),
       runValidate: Boolean(flags.validate),
+      checkSecrets: Boolean(flags['check-secrets']),
     }),
   );
 } else if (cmd === 'sync-rules') {
@@ -131,7 +160,12 @@ if (!cmd || cmd === 'help' || cmd === '--help') {
     }),
   );
 } else if (cmd === 'deploy-plan') {
-  out(deployPlan({ repoDir: flags.repo || positionals[0] || process.cwd() }));
+  out(
+    deployPlan({
+      repoDir: flags.repo || positionals[0] || process.cwd(),
+      checkSecrets: Boolean(flags['check-secrets']),
+    }),
+  );
 } else {
   console.error(`Unknown command: ${cmd}`);
   usage();

@@ -1,10 +1,11 @@
-// Pre-release audit and deployment planning for marketplace plugins and their Cloudflare websites.
+// Pre-release audit and deployment planning for marketplace plugins and their local Cloudflare websites.
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { readVersionState } from './version.mjs';
 import { DEFAULT_MARKETPLACE, DEFAULT_RULEBOOK_HUB } from './scaffold.mjs';
+import { resolveSiteDir, validateRepoDeploy } from './deploy.mjs';
 
 function readJsonSafe(filePath) {
   if (!fs.existsSync(filePath)) return null;
@@ -15,7 +16,7 @@ function readJsonSafe(filePath) {
   }
 }
 
-export function auditPlugin({ repoDir, runValidate = false }) {
+export function auditPlugin({ repoDir, runValidate = false, checkSecrets = false }) {
   const absRepo = path.resolve(repoDir);
   const errors = [];
   const warnings = [];
@@ -89,51 +90,37 @@ export function auditPlugin({ repoDir, runValidate = false }) {
     }
   }
 
-  // Website checks (when site/ exists)
-  const siteDir = path.join(absRepo, 'site');
-  const hasSite = fs.existsSync(path.join(siteDir, 'package.json'));
+  // Website & local deployment config checks (when site/ or standalone deploy.config.json exists)
+  const siteDir = resolveSiteDir(absRepo);
+  const hasSite = Boolean(siteDir);
+  let deployValidation = null;
   if (hasSite) {
-    const sitePkg = readJsonSafe(path.join(siteDir, 'package.json'));
-    const siteCfg = readJsonSafe(path.join(siteDir, 'plugin.site.json'));
-    const deps = { ...(sitePkg?.dependencies ?? {}), ...(sitePkg?.devDependencies ?? {}) };
-    if (!deps['@ryanhelms/tokens'] || !deps['@ryanhelms/ui']) {
-      warnings.push('site/package.json should depend on both @ryanhelms/tokens and @ryanhelms/ui');
+    deployValidation = validateRepoDeploy({
+      repoDir: absRepo,
+      allowTemplate: false,
+      checkSecrets,
+      skipRulebook: true, // already checked above
+    });
+    for (const e of deployValidation.errors ?? []) errors.push(e);
+    for (const w of deployValidation.warnings ?? []) warnings.push(w);
+    if (deployValidation.ok) {
+      checks.push({
+        check: 'local-deploy-config',
+        ok: true,
+        workerName: deployValidation.workerName,
+        customDomain: deployValidation.customDomain,
+      });
     }
-    if (!fs.existsSync(path.join(siteDir, '.npmrc'))) {
-      errors.push('site/.npmrc is missing (@ryanhelms GitHub Packages registry configuration)');
-    }
-    if (!siteCfg) {
-      errors.push('site/plugin.site.json is missing');
-    }
-    const wranglerPath = path.join(siteDir, 'wrangler.jsonc');
-    if (!fs.existsSync(wranglerPath)) {
-      errors.push('site/wrangler.jsonc is missing');
-    } else {
-      const wranglerRaw = fs.readFileSync(wranglerPath, 'utf8');
-      if (/"account_id"\s*:/.test(wranglerRaw)) {
-        errors.push('site/wrangler.jsonc hardcodes account_id; pass CLOUDFLARE_ACCOUNT_ID via GitHub secrets in public repos');
-      }
-    }
-    if (!fs.existsSync(path.join(siteDir, 'scripts', 'resolve-version.mjs'))) {
-      warnings.push('site/scripts/resolve-version.mjs is missing (needed for automated version injection & /version.json)');
-    }
-    checks.push({ check: 'site-structure', ok: true, hasSite: true });
   }
 
-  // Workflows checks
+  // Marketplace vendor workflow check
   const wfDir = path.join(absRepo, '.github', 'workflows');
   const wfFiles = fs.existsSync(wfDir)
     ? fs.readdirSync(wfDir).filter((f) => f.endsWith('.yml') || f.endsWith('.yaml'))
     : [];
   const wfContents = wfFiles.map((f) => fs.readFileSync(path.join(wfDir, f), 'utf8')).join('\n');
   if (!wfContents.includes('vendor.yml') && !wfContents.includes('release-plugin.yml')) {
-    warnings.push('No GitHub workflow calls ryanhelms/marketplace vendor.yml or release-plugin.yml');
-  }
-  if (hasSite && !wfContents.includes('deploy-site.yml') && !wfContents.includes('release-plugin.yml')) {
-    warnings.push('site/ exists, but no GitHub workflow calls deploy-site.yml or release-plugin.yml');
-  }
-  if (hasSite && !wfContents.includes('sync-ryanhelms-deps.yml')) {
-    warnings.push('No GitHub workflow calls sync-ryanhelms-deps.yml to auto-update @ryanhelms/* dependencies');
+    warnings.push('No GitHub workflow calls ryanhelms/marketplace vendor.yml');
   }
 
   let claudeValidate = null;
@@ -141,8 +128,6 @@ export function auditPlugin({ repoDir, runValidate = false }) {
     let targetToValidate = absRepo;
     let stageRoot = null;
     try {
-      // When vendor.json exists, validate the exact shipped output bundle (matching vendor.mjs),
-      // avoiding false-positive root CLAUDE.md / dev-folder warnings from repo-level rulebook files.
       if (vendorJson && Array.isArray(vendorJson.output) && vendorJson.output.length > 0) {
         stageRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'plugin-forge-validate-'));
         const stageDir = path.join(stageRoot, claudeManifest?.name || 'plugin');
@@ -172,6 +157,8 @@ export function auditPlugin({ repoDir, runValidate = false }) {
 
   return {
     ok: errors.length === 0,
+    needsUserAction: errors.length > 0,
+    needsConfiguration: Boolean(deployValidation?.needsConfiguration),
     repoDir: absRepo,
     plugin: claudeManifest?.name ?? null,
     version: versionState.primaryVersion,
@@ -179,12 +166,13 @@ export function auditPlugin({ repoDir, runValidate = false }) {
     errors,
     warnings,
     checks,
+    deployValidation,
     claudeValidate,
     requiredSecrets: [
       { name: 'APP_PRIVATE_KEY', purpose: 'Vendors plugin PRs into ryanhelms/marketplace via marketplace-vendoring GitHub App' },
       ...(hasSite
         ? [
-            { name: 'CLOUDFLARE_API_TOKEN', purpose: 'Deploys site/ to Cloudflare Workers Static Assets on push to main' },
+            { name: 'CLOUDFLARE_API_TOKEN', purpose: 'Deploys local site/ to Cloudflare Workers Static Assets on push to main' },
             { name: 'CLOUDFLARE_ACCOUNT_ID', purpose: 'Cloudflare Account ID (kept out of public wrangler.jsonc)' },
             { name: 'PACKAGES_READ_TOKEN', purpose: 'Reads @ryanhelms/tokens & @ryanhelms/ui from GitHub Packages (optional if Actions access is granted)' },
           ]
@@ -193,9 +181,9 @@ export function auditPlugin({ repoDir, runValidate = false }) {
   };
 }
 
-export function deployPlan({ repoDir }) {
+export function deployPlan({ repoDir, checkSecrets = false }) {
   const absRepo = path.resolve(repoDir);
-  const audit = auditPlugin({ repoDir: absRepo, runValidate: false });
+  const audit = auditPlugin({ repoDir: absRepo, runValidate: false, checkSecrets });
   let branch = null;
   let dirty = false;
   try {
@@ -206,8 +194,11 @@ export function deployPlan({ repoDir }) {
   }
 
   const steps = [];
+  if (audit.needsConfiguration) {
+    steps.push('Run forge_configure_deploy to replace all templated deployment values with repo-specific configuration.');
+  }
   if (audit.errors.length > 0) {
-    steps.push('Fix all audit errors before releasing.');
+    steps.push('Fix all audit/deploy validation errors before releasing.');
   }
   if (dirty) {
     steps.push('Commit or stash pending working tree changes using Conventional Commits.');
@@ -215,11 +206,13 @@ export function deployPlan({ repoDir }) {
   if (branch && branch !== 'main') {
     steps.push(`Open a pull request from ${branch} to main and squash-merge.`);
   } else {
-    steps.push('Push to origin main to trigger release-plugin.yml (marketplace vendor PR + Cloudflare static site deploy).');
+    steps.push('Push to origin main to trigger local .github/workflows/deploy-site.yml (Cloudflare) and vendor.yml (marketplace).');
   }
 
   return {
     ok: audit.ok,
+    needsConfiguration: audit.needsConfiguration,
+    needsUserAction: audit.needsUserAction,
     repoDir: absRepo,
     plugin: audit.plugin,
     version: audit.version,

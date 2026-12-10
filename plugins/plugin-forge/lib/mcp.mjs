@@ -4,15 +4,16 @@ import { addSite, initPlugin } from './scaffold.mjs';
 import { bumpVersion } from './version.mjs';
 import { auditPlugin, deployPlan } from './audit.mjs';
 import { syncDeps, syncRules } from './sync.mjs';
+import { configureRepoDeploy, validateRepoDeploy } from './deploy.mjs';
 
-const SERVER_INFO = { name: 'plugin-forge', version: '0.1.0' };
+const SERVER_INFO = { name: 'plugin-forge', version: '0.2.0' };
 const PROTOCOL_VERSION = '2025-06-18';
 
 export const TOOLS = [
   {
     name: 'forge_init_plugin',
     description:
-      'Scaffold a new multi-harness plugin repository (Claude Code, Codex, Antigravity) with vendor.json, CI/release workflows, an optional versioned React+Vite Cloudflare static website built on @ryanhelms/tokens and @ryanhelms/ui, and preinstalled rulebook synced to ryanhelms/plugin-rulebook-hub.',
+      'Scaffold a new multi-harness plugin repository (Claude Code, Codex, Antigravity) with vendor.json, self-contained local GitHub deploy workflows, a versioned React+Vite Cloudflare static website built on @ryanhelms/tokens and @ryanhelms/ui, repo-specific deploy.config.json, and preinstalled rulebook synced to ryanhelms/plugin-rulebook-hub.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -32,7 +33,7 @@ export const TOOLS = [
   {
     name: 'forge_add_site',
     description:
-      'Add a versioned React+Vite Cloudflare Workers Static Assets website (site/) built on @ryanhelms/tokens and @ryanhelms/ui to an existing plugin repository, auto-populating plugin.site.json from .claude-plugin/plugin.json and wiring release/dep-sync workflows and rulebook.',
+      'Add a self-contained, versioned React+Vite Cloudflare Workers Static Assets website (site/) built on @ryanhelms/tokens and @ryanhelms/ui to an existing plugin repository, automatically configuring deploy.config.json, wrangler.jsonc, plugin.site.json, local GitHub workflows, and synced rulebook.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -42,6 +43,39 @@ export const TOOLS = [
         overwrite: { type: 'boolean', description: 'Overwrite existing site files (default: false).' },
         with_rulebook: { type: 'boolean', description: 'Subscribe/sync plugin-rulebook-hub rules (default: true).' },
         dry_run: { type: 'boolean', description: 'Preview without writing.' },
+      },
+    },
+  },
+  {
+    name: 'forge_configure_deploy',
+    description:
+      'Automatically replace all templated deployment values across deploy.config.json, wrangler.jsonc, plugin.site.json, package.json, index.html, and local .github/workflows/deploy-site.yml + sync-ryanhelms-deps.yml with repo-specific values, then validate immediately. Call before first deployment.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        repo_dir: { type: 'string', description: 'Repository directory (defaults to cwd).' },
+        plugin_name: { type: 'string', description: 'Optional plugin slug override (auto-inferred from .claude-plugin/plugin.json or repo).' },
+        display_name: { type: 'string', description: 'Optional human-readable plugin title.' },
+        repository: { type: 'string', description: 'Optional GitHub repo URL override (auto-inferred from git origin).' },
+        worker_name: { type: 'string', description: 'Optional Cloudflare Worker name override (default: <plugin>-site).' },
+        custom_domain: { type: 'string', description: 'Optional Cloudflare custom domain (e.g. my-plugin.helms.ai).' },
+        org_dep_dirs: { type: 'array', items: { type: 'string' }, description: 'Directories to scan in local sync-ryanhelms-deps.yml.' },
+        commit_mode: { type: 'string', description: '"pr" (default for plugin repos) or "direct" (default for standalone site repos).' },
+        dry_run: { type: 'boolean', description: 'Preview configuration without modifying files.' },
+      },
+    },
+  },
+  {
+    name: 'forge_validate_deploy',
+    description:
+      'Autonomously validate all local deployment configuration (deploy.config.json, wrangler.jsonc, plugin.site.json, package.json, .npmrc, parent plugin manifest parity, local GitHub workflows, rulebook sync, and optional GitHub secrets). When ok is true (needsUserAction: false), proceed without interrupting the user.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        repo_dir: { type: 'string', description: 'Repository directory (defaults to cwd).' },
+        allow_template: { type: 'boolean', description: 'Allow sentinel placeholders (only for ryanhelms/plugin-site-template itself).' },
+        check_secrets: { type: 'boolean', description: 'Also verify required GitHub repository secrets via gh CLI.' },
+        skip_rulebook: { type: 'boolean', description: 'Skip embedded .rules/sync.mjs --check.' },
       },
     },
   },
@@ -63,12 +97,13 @@ export const TOOLS = [
   {
     name: 'forge_audit',
     description:
-      'Audit a plugin repository for manifest version parity, vendor.json hygiene, README install instructions, rulebook hub sync, @ryanhelms/tokens + @ryanhelms/ui site setup, wrangler.jsonc safety, GitHub workflows, and optional strict claude plugin validate.',
+      'Audit a plugin repository for manifest version parity, vendor.json hygiene, README install instructions, rulebook hub sync, local deployment config validation, and optional strict claude plugin validate.',
     inputSchema: {
       type: 'object',
       properties: {
         repo_dir: { type: 'string', description: 'Plugin repository directory (defaults to cwd).' },
-        run_validate: { type: 'boolean', description: 'Also execute claude plugin validate --strict . (default: false).' },
+        run_validate: { type: 'boolean', description: 'Also execute staged claude plugin validate --strict (default: false).' },
+        check_secrets: { type: 'boolean', description: 'Also verify required GitHub secrets via gh CLI (default: false).' },
       },
     },
   },
@@ -101,11 +136,12 @@ export const TOOLS = [
   {
     name: 'forge_deploy_plan',
     description:
-      'Inspect git branch/status, audit findings, and required secrets to return a concrete deployment plan for shipping a plugin to ryanhelms/marketplace and Cloudflare.',
+      'Inspect git branch/status, local deployment validation, audit findings, and required secrets to return a concrete deployment plan.',
     inputSchema: {
       type: 'object',
       properties: {
         repo_dir: { type: 'string', description: 'Plugin repository directory (defaults to cwd).' },
+        check_secrets: { type: 'boolean', description: 'Also verify required GitHub secrets via gh CLI (default: false).' },
       },
     },
   },
@@ -135,6 +171,25 @@ export function executeTool(name, args = {}) {
         withRulebook: args.with_rulebook ?? true,
         dryRun: Boolean(args.dry_run),
       });
+    case 'forge_configure_deploy':
+      return configureRepoDeploy({
+        repoDir: cwd,
+        pluginName: args.plugin_name,
+        displayName: args.display_name,
+        repository: args.repository,
+        workerName: args.worker_name,
+        customDomain: args.custom_domain,
+        orgDepDirs: args.org_dep_dirs,
+        commitMode: args.commit_mode,
+        dryRun: Boolean(args.dry_run),
+      });
+    case 'forge_validate_deploy':
+      return validateRepoDeploy({
+        repoDir: cwd,
+        allowTemplate: Boolean(args.allow_template),
+        checkSecrets: Boolean(args.check_secrets),
+        skipRulebook: Boolean(args.skip_rulebook),
+      });
     case 'forge_bump_version':
       return bumpVersion({
         repoDir: cwd,
@@ -146,6 +201,7 @@ export function executeTool(name, args = {}) {
       return auditPlugin({
         repoDir: cwd,
         runValidate: Boolean(args.run_validate),
+        checkSecrets: Boolean(args.check_secrets),
       });
     case 'forge_sync_rules':
       return syncRules({
@@ -160,7 +216,10 @@ export function executeTool(name, args = {}) {
         dryRun: Boolean(args.dry_run),
       });
     case 'forge_deploy_plan':
-      return deployPlan({ repoDir: cwd });
+      return deployPlan({
+        repoDir: cwd,
+        checkSecrets: Boolean(args.check_secrets),
+      });
     default:
       throw new Error(`Unknown tool "${name}"`);
   }

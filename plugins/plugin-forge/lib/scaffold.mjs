@@ -1,10 +1,11 @@
-// Scaffolding engine for multi-harness marketplace plugins, React+Vite Cloudflare static websites,
-// GitHub Actions release/dep-sync workflows, and shared plugin-rulebook-hub subscriptions.
+// Scaffolding engine for multi-harness marketplace plugins, self-contained React+Vite
+// Cloudflare static websites, local GitHub Actions workflows, and shared plugin-rulebook-hub sync.
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { configureRepoDeploy } from './deploy.mjs';
 
 export const PLUGIN_ROOT = fileURLToPath(new URL('..', import.meta.url));
 export const BUNDLED_SITE_TEMPLATE = path.join(PLUGIN_ROOT, 'templates', 'site');
@@ -130,11 +131,10 @@ function discoverPluginCapabilities(repoDir) {
   return caps;
 }
 
-function renderReleaseWorkflow({ customDomain, withSite }) {
-  const domainLine = customDomain ? `\n      custom-domain: ${customDomain}` : '';
-  return `# On push to main: vendor into ryanhelms/marketplace when version changes,
-# and deploy the versioned Cloudflare Workers Static Assets site when site/ exists.
-name: release
+function renderVendorWorkflow() {
+  return `# Vendors this plugin into ryanhelms/marketplace when .claude-plugin/plugin.json version changes.
+# Needs the APP_PRIVATE_KEY secret (marketplace-vendoring GitHub App).
+name: vendor
 
 on:
   push:
@@ -146,52 +146,12 @@ permissions:
   packages: read
 
 jobs:
-  release:
-    uses: ryanhelms/marketplace/.github/workflows/release-plugin.yml@main
+  vendor:
+    uses: ryanhelms/marketplace/.github/workflows/vendor.yml@main
     with:
       plugin-path: .
-      site-path: site
-      site-enabled: ${withSite ? 'true' : 'false'}${domainLine}
     secrets:
       app-private-key: \${{ secrets.APP_PRIVATE_KEY }}
-      cloudflare-api-token: \${{ secrets.CLOUDFLARE_API_TOKEN }}
-      cloudflare-account-id: \${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-      packages-token: \${{ secrets.PACKAGES_READ_TOKEN }}
-`;
-}
-
-function renderSyncDepsWorkflow({ dirs = '.,site', commitMode = 'pr' }) {
-  return `# Automatically updates @ryanhelms/* org packages (@ryanhelms/tokens, @ryanhelms/ui, etc.)
-# when ryanhelms/marketplace-source publishes a new version or on daily schedule.
-name: sync-ryanhelms-deps
-
-on:
-  repository_dispatch:
-    types: [ryanhelms-package-published]
-  schedule:
-    - cron: "0 7 * * *"
-  workflow_dispatch:
-
-permissions:
-  contents: write
-  pull-requests: write
-  packages: read
-
-concurrency:
-  group: sync-ryanhelms-deps
-  cancel-in-progress: false
-
-jobs:
-  sync:
-    uses: ryanhelms/marketplace/.github/workflows/sync-ryanhelms-deps.yml@main
-    with:
-      dirs: "${dirs}"
-      scope: "@ryanhelms"
-      commit-mode: ${commitMode}
-      base-branch: main
-    secrets:
-      packages-token: \${{ secrets.PACKAGES_READ_TOKEN }}
-      write-token: \${{ secrets.GITHUB_TOKEN }}
 `;
 }
 
@@ -235,17 +195,9 @@ ${siteBlock}`;
 }
 
 function renderCiWorkflow({ withSite }) {
-  const siteJob = withSite
-    ? `
-  site-check:
-    uses: ryanhelms/marketplace/.github/workflows/deploy-site.yml@main
-    with:
-      site-path: site
-      plugin-path: .
-      dry-run: true
-      check-rulebook: true
-    secrets:
-      packages-token: \${{ secrets.PACKAGES_READ_TOKEN }}
+  const validateDeployStep = withSite
+    ? `      - name: Validate local deployment configuration
+        run: node site/scripts/validate-deploy-config.mjs --site-dir site
 `
     : '';
   return `name: ci
@@ -293,7 +245,7 @@ jobs:
       - name: Check rulebook projections
         run: |
           if [ -f .rules/sync.mjs ]; then node .rules/sync.mjs --check; fi
-      - run: npm test --if-present
+${validateDeployStep}      - run: npm test --if-present
       - run: npm install -g @anthropic-ai/claude-code@2.1.339
       - name: Strict-validate vendor.json output
         run: |
@@ -313,7 +265,7 @@ jobs:
               fs.rmSync(stage, { recursive: true, force: true });
             }
           '
-${siteJob}`;
+`;
 }
 
 export function wireRulebook(repoDir, { pack = 'plugin-full', dryRun = false, env = process.env } = {}) {
@@ -366,7 +318,6 @@ export function wireRulebook(repoDir, { pack = 'plugin-full', dryRun = false, en
     }
   }
 
-  // Offline/portable fallback when rulebook CLI is not installed yet: write portable .rules/config.json
   const configPath = path.join(absRepo, '.rules', 'config.json');
   fs.mkdirSync(path.dirname(configPath), { recursive: true });
   fs.writeFileSync(
@@ -411,6 +362,8 @@ export function addSite({
   templateSource = BUNDLED_SITE_TEMPLATE,
   overwrite = false,
   withRulebook = true,
+  orgDepDirs,
+  commitMode,
   dryRun = false,
   env = process.env,
 }) {
@@ -434,45 +387,6 @@ export function addSite({
 
   const written = [];
   copyDirFiltered(templateSource, siteDir, dryRun, written, overwrite);
-
-  // Customize site/package.json
-  const sitePkgPath = path.join(siteDir, 'package.json');
-  const templatePkg = JSON.parse(fs.readFileSync(path.join(templateSource, 'package.json'), 'utf8'));
-  templatePkg.name = `${slug}-site`;
-  templatePkg.version = version;
-  writeJson(sitePkgPath, templatePkg, dryRun, written);
-
-  // Customize site/wrangler.jsonc (never hardcoding account_id)
-  const routesBlock = customDomain
-    ? `,\n  "routes": [{ "pattern": "${customDomain}", "custom_domain": true }]`
-    : '';
-  writeText(
-    path.join(siteDir, 'wrangler.jsonc'),
-    `{
-  // Cloudflare Workers Static Assets configuration for ${slug}.
-  // Keep account_id out of public repos: CI injects CLOUDFLARE_ACCOUNT_ID via secrets.
-  "name": "${resolvedWorker}",
-  "compatibility_date": "2026-11-01",
-  "assets": {
-    "directory": "./dist",
-    "html_handling": "auto-trailing-slash",
-    "not_found_handling": "404-page"
-  }${routesBlock},
-  "observability": {
-    "enabled": true
-  }
-}
-`,
-    dryRun,
-    written,
-  );
-
-  // Customize site/index.html title & description
-  const templateHtml = fs.readFileSync(path.join(templateSource, 'index.html'), 'utf8');
-  const customHtml = templateHtml
-    .replace(/<title>[^<]*<\/title>/, `<title>${displayName}</title>`)
-    .replace(/content="[^"]*"/, `content="${description.replace(/"/g, '&quot;').slice(0, 160)}"`);
-  writeText(path.join(siteDir, 'index.html'), customHtml, dryRun, written);
 
   // Auto-populate site/plugin.site.json from actual plugin manifest & discovered skills/MCP/commands
   const capabilities = discoverPluginCapabilities(absRepo);
@@ -533,27 +447,38 @@ export function addSite({
   };
   writeJson(path.join(siteDir, 'plugin.site.json'), siteConfig, dryRun, written);
 
-  // Wire GitHub Actions workflows if absent (or overwrite)
-  const releaseWf = path.join(absRepo, '.github', 'workflows', 'release.yml');
-  if (overwrite || !fs.existsSync(releaseWf)) {
-    writeText(releaseWf, renderReleaseWorkflow({ customDomain, withSite: true }), dryRun, written);
-  }
-  const syncDepsWf = path.join(absRepo, '.github', 'workflows', 'sync-ryanhelms-deps.yml');
-  if (overwrite || !fs.existsSync(syncDepsWf)) {
-    writeText(syncDepsWf, renderSyncDepsWorkflow({ dirs: '.,site', commitMode: 'pr' }), dryRun, written);
-  }
+  // Dependabot config for @ryanhelms/*
   const dependabot = path.join(absRepo, '.github', 'dependabot.yml');
   if (overwrite || !fs.existsSync(dependabot)) {
     writeText(dependabot, renderDependabotYml({ withSite: true }), dryRun, written);
   }
 
+  // Sync rulebook first so deploy validation can verify projections
   let rulebookResult = null;
   if (withRulebook) {
     rulebookResult = wireRulebook(absRepo, { pack: 'plugin-full', dryRun, env });
   }
 
+  // Configure all repo-local deployment files (deploy.config.json, wrangler.jsonc,
+  // local self-contained .github/workflows/deploy-site.yml & sync-ryanhelms-deps.yml)
+  // and immediately validate them!
+  const deployConfigResult = dryRun
+    ? { ok: true, dryRun: true }
+    : configureRepoDeploy({
+        repoDir: absRepo,
+        pluginName: slug,
+        displayName,
+        repository,
+        marketplace: DEFAULT_MARKETPLACE,
+        marketplaceAlias: DEFAULT_MARKETPLACE_ALIAS,
+        workerName: resolvedWorker,
+        customDomain,
+        orgDepDirs,
+        commitMode,
+      });
+
   return {
-    ok: true,
+    ok: deployConfigResult.ok !== false,
     dryRun,
     repoDir: absRepo,
     siteDir,
@@ -563,6 +488,7 @@ export function addSite({
     customDomain: customDomain || null,
     filesWritten: written.length,
     rulebook: rulebookResult,
+    deployConfig: deployConfigResult,
   };
 }
 
@@ -674,6 +600,7 @@ export function initPlugin({
         'check:rules': 'node .rules/sync.mjs --check',
         ...(withSite
           ? {
+              'validate:deploy': 'node site/scripts/validate-deploy-config.mjs --site-dir site',
               'site:dev': 'npm --prefix site run dev',
               'site:build': 'npm --prefix site run build',
               'site:test': 'npm --prefix site run typecheck && npm --prefix site test && npm --prefix site run build',
@@ -767,13 +694,7 @@ npm run check:rules
   );
 
   writeText(path.join(absDir, '.github', 'workflows', 'ci.yml'), renderCiWorkflow({ withSite }), dryRun, written);
-  writeText(path.join(absDir, '.github', 'workflows', 'release.yml'), renderReleaseWorkflow({ customDomain, withSite }), dryRun, written);
-  writeText(
-    path.join(absDir, '.github', 'workflows', 'sync-ryanhelms-deps.yml'),
-    renderSyncDepsWorkflow({ dirs: withSite ? '.,site' : '.', commitMode: 'pr' }),
-    dryRun,
-    written,
-  );
+  writeText(path.join(absDir, '.github', 'workflows', 'vendor.yml'), renderVendorWorkflow(), dryRun, written);
   writeText(path.join(absDir, '.github', 'dependabot.yml'), renderDependabotYml({ withSite }), dryRun, written);
 
   let siteResult = null;
@@ -793,7 +714,7 @@ npm run check:rules
   }
 
   return {
-    ok: true,
+    ok: siteResult ? siteResult.ok : true,
     dryRun,
     repoDir: absDir,
     name: slug,

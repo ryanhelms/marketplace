@@ -1,6 +1,6 @@
 # plugin-forge
 
-End-to-end plugin development, website templating, shared rulebook sync, and deployment toolkit for **`ryanhelms/marketplace`** (Claude Code, OpenAI Codex, and Google Antigravity).
+End-to-end plugin development, self-contained Cloudflare website templating, shared rulebook sync, and autonomous pre-deploy validation toolkit for **`ryanhelms/marketplace`** (Claude Code, OpenAI Codex, and Google Antigravity).
 
 ## Install
 
@@ -31,21 +31,22 @@ Copy `plugins/plugin-forge` from `ryanhelms/marketplace` into `~/.gemini/config/
 
 ## What it wraps into one workflow
 
-1. **Multi-harness scaffolding (`forge_init_plugin`):** Generates Claude Code, Codex, and Antigravity manifests, `vendor.json`, CI, and unified `release-plugin.yml` workflows.
-2. **Versioned Cloudflare plugin websites (`forge_add_site`):** Stamps `site/` from the React + Vite + `@ryanhelms/tokens` + `@ryanhelms/ui` template (`ryanhelms/plugin-site-template`), auto-populating `site/plugin.site.json`, reading live plugin version into the UI and `/version.json`, and deploying to Cloudflare Workers Static Assets on push to `main`.
-3. **Shared rulebook hub (`forge_sync_rules`):** Preinstalls `.rules/` subscribed to [`ryanhelms/plugin-rulebook-hub`](https://github.com/ryanhelms/plugin-rulebook-hub) (`plugin-full` / `plugin-core` / `plugin-website`) with embedded `.rules/sync.mjs`.
-4. **Lockstep versioning & `@ryanhelms/*` dependency sync (`forge_bump_version`, `forge_sync_deps`):** Keeps all plugin + site manifests version-aligned and tracks latest `@ryanhelms/tokens`, `@ryanhelms/ui`, `@ryanhelms/okf`, and `@ryanhelms/mcp-kit` releases on GitHub Packages.
-5. **Pre-release audit & deploy planning (`forge_audit`, `forge_deploy_plan`):** Validates manifests, `vendor.json`, rulebook drift, `wrangler.jsonc` hygiene, workflows, required secrets, and `claude plugin validate --strict`.
+1. **Multi-harness scaffolding (`forge_init_plugin`):** Generates Claude Code, Codex, and Antigravity manifests, `vendor.json`, CI, local `vendor.yml`, and self-contained local site workflows.
+2. **Self-contained Cloudflare plugin websites (`forge_add_site`):** Stamps `site/` from the React + Vite + `@ryanhelms/tokens` + `@ryanhelms/ui` template (`ryanhelms/plugin-site-template`), with all GitHub deployment workflows (`deploy-site.yml`, `sync-ryanhelms-deps.yml`), `deploy.config.json`, and scripts living directly inside the repo.
+3. **Autonomous pre-first-deploy configuration (`forge_configure_deploy`):** Automatically converts every templated placeholder across `deploy.config.json`, `wrangler.jsonc`, `plugin.site.json`, `package.json`, `index.html`, and local `.github/workflows/*.yml` to exact repo-specific values before first deployment.
+4. **Silent every-deploy validation (`forge_validate_deploy`):** Validates cross-file config alignment, zero placeholders, no hardcoded `account_id`, rulebook sync, and optional GitHub secrets before every deployment — proceeding silently when green and interrupting only when something is wrong or out of place.
+5. **Shared rulebook hub & `@ryanhelms/*` package sync (`forge_sync_rules`, `forge_sync_deps`):** Subscribes `.rules/` to [`ryanhelms/plugin-rulebook-hub`](https://github.com/ryanhelms/plugin-rulebook-hub) and tracks latest `@ryanhelms/tokens`, `@ryanhelms/ui`, `@ryanhelms/okf`, and `@ryanhelms/mcp-kit` packages.
+6. **Lockstep versioning & pre-release audit (`forge_bump_version`, `forge_audit`, `forge_deploy_plan`):** Keeps all plugin + site manifests version-aligned and runs staged `claude plugin validate --strict`.
 
 ## Skills
 
 | Skill | Purpose |
 | :--- | :--- |
-| `forge-new` | Scaffold a new multi-harness marketplace plugin with optional Cloudflare website and synced rulebook hub |
-| `forge-site` | Add or configure a versioned React+Vite Cloudflare static website (`site/`) on a plugin repository |
-| `forge-release` | Bump versions in lockstep, verify, and ship to `ryanhelms/marketplace` + Cloudflare on push to `main` |
+| `forge-new` | Scaffold a new multi-harness plugin with self-contained Cloudflare site + synced rulebook hub |
+| `forge-site` | Add, auto-configure, validate, or preview a self-contained React+Vite Cloudflare website |
+| `forge-release` | Auto-configure/validate deploy config, bump versions in lockstep, and ship to marketplace + Cloudflare |
 | `forge-rules` | Sync shared `plugin-rulebook-hub` rules and `@ryanhelms/*` GitHub Packages dependencies |
-| `forge-audit` | Run full cross-harness, vendoring, rulebook, and Cloudflare deployment readiness checks |
+| `forge-audit` | Run full cross-harness, local deploy config, vendoring, and strict Claude validation checks |
 
 ## MCP Tools & CLI
 
@@ -53,20 +54,13 @@ Run via MCP (`plugin-forge` stdio server) or CLI (`node scripts/plugin-forge.mjs
 
 - `forge_init_plugin` / `init`
 - `forge_add_site` / `add-site`
+- `forge_configure_deploy` / `configure-deploy`
+- `forge_validate_deploy` / `validate-deploy`
 - `forge_bump_version` / `bump`
 - `forge_audit` / `audit`
 - `forge_sync_rules` / `sync-rules`
 - `forge_sync_deps` / `sync-deps`
 - `forge_deploy_plan` / `deploy-plan`
-
-## Required GitHub Repository Secrets (for automated release on push to `main`)
-
-| Secret | Used by |
-| :--- | :--- |
-| `APP_PRIVATE_KEY` | `vendor.yml` — opens versioned vendor PRs in `ryanhelms/marketplace` via `marketplace-vendoring` GitHub App |
-| `CLOUDFLARE_API_TOKEN` | `deploy-site.yml` — deploys version-tagged Cloudflare Workers Static Assets (`--tag v<version>-<short-sha>`) |
-| `CLOUDFLARE_ACCOUNT_ID` | `deploy-site.yml` — Cloudflare Account ID (never committed into public `wrangler.jsonc`) |
-| `PACKAGES_READ_TOKEN` | `deploy-site.yml` & `sync-ryanhelms-deps.yml` — reads private `@ryanhelms/tokens` & `@ryanhelms/ui` (optional if Actions package access is granted) |
 
 ## Development
 
@@ -74,5 +68,6 @@ Run via MCP (`plugin-forge` stdio server) or CLI (`node scripts/plugin-forge.mjs
 npm test
 npm run validate
 npm run check:rules
+npm run validate:deploy
 NODE_AUTH_TOKEN=$(gh auth token) npm --prefix site install && npm run site:test
 ```
