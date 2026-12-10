@@ -7,6 +7,13 @@ All notable changes to this project are documented here. Versions follow
 
 ## [Unreleased]
 
+## [1.14.0] - 2026-12-10
+
+### Added
+
+- deploy plugin-forge 0.4.0 (#29) (251062c)
+  Vendors plugin-forge 0.4.0 (was 0.3.1) from ryanhelms/plugin-forge@64b416f, built, tested and strict-validated by ryanhelms/plugin-forge CI (https://github.com/ryanhelms/plugin-forge/actions/runs/48648256561).
+
 ## [1.13.5] - 2026-12-10
 
 ### Fixed

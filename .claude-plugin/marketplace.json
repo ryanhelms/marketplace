@@ -5,7 +5,7 @@
   },
   "metadata": {
     "description": "Public multi-harness plugins: agent messaging, session coordination, local LLM routing, MCP App development, Claude Code mod development, plugin scaffolding & Cloudflare deployment, and cross-harness rules management.",
-    "version": "1.13.5"
+    "version": "1.14.0"
   },
   "plugins": [
     {
