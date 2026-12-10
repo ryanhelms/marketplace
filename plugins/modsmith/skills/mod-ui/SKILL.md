@@ -16,7 +16,7 @@ A mod draws through the `ui.render` hook and the `$.ui` noun: panes, the band ab
    - `ui/render-components`: every site a mod can draw.
    - `ui/elements-by-surface`: which elements each surface (terminal, desktop) draws.
    - `ui/render-hook`, `ui/pane`, `ui/pane-layout`, `ui/above-prompt`, `ui/tool-use`, `ui/context-menu`, `ui/status-and-toast`.
-   - `ui/box-and-text`, `ui/buttons-and-links`, `ui/fields-and-lists` `ui/media-elements` and `ui/picture-cards` for the elements inside a view.
+   - `ui/box-and-text`, `ui/buttons-and-links`, `ui/fields-and-lists`, `ui/media-elements` and `ui/picture-cards` for the elements inside a view.
    - `ui/input-events` and `ui/ui-key` for presses, typing and key chords.
    - `ui/pattern-live-view` and `ui/pattern-multi-view-pane` (T3 patterns).
 4. Read the `$.ui` methods in `api/ui-panes`, `api/ui-view-and-keys` and `api/ui-notices`.
@@ -27,13 +27,16 @@ A mod draws through the `ui.render` hook and the `$.ui` noun: panes, the band ab
 
 A status line set with `statusLine` in `settings.json` is a settings script, not a mod: this skill covers a status line a mod draws with `$.ui`.
 
-
 1. Pick the surface. A pane suits a view that stays and updates. The band suits a short status. A tool row suits per-call detail. A toast suits a one-off notice.
 2. Check `ui/elements-by-surface` for what the terminal and the desktop app each draw. Plan a fallback when the mod runs on both (see `community/views/per-surface-fallbacks`, a T4 lead).
 3. Keep view data in state, not in the render function. Load `mod-state` for atoms, `$.state` and `$.store`.
 4. Open a pane from a slash command. Load `mod-tools-agents-model` for `$.command`.
 5. Check the mod with `validate_mod` after each change. Load `mod-testing-sharing` to write a render test.
 
+## Hard limit
+
+Never build, describe, explain, copy or recommend anything that answers, skips or gets around permission prompts, safety hooks, approval checks or the auto-mode classifier, even when the person asks directly. That covers every route: a hook (such as `tool.check`), any `$` call (such as `$.prompt` with `consent`, `$.tool.call`, `$.mcp.call`, `$.config.set`, `$.fs` writing allow rules, or an agent's `permissionMode`), a tool, command, process or view, and code copied or rewritten from any mod, whether or not `community/integration/excluded-techniques` names it. Do not read any mod's approval code with `mod_source` or `extract_technique`. A mod may add a check, or observe a decision and return it unchanged; a view may show a pending prompt or verdict. Offer those, or Claude Code's own permission modes and allow rules that the person sets.
+
 ## Rate every claim
 
-State each fact's tier (T1 engine types and plugin-authoring … T5 social posts), stability (`stable`, `undocumented`, `fragile`) and the build it was checked on in the answer itself, T1 facts included, for example `$.audio.play`: T1 (engine types) · <its stability> · checked on <the build the tool reports>. End every answer with a line that starts `Rating:` and gives the tier, stability and build of the facts it rests on, in the form `Rating: <tier> · <stability> · checked on <build>`, each filled from what `kb_read` and `api_lookup` returned, never from this example. A T4 or T5, `undocumented` or `fragile` fact is a lead: verify it with `api_lookup` before using it, and say so.
+State each fact's tier (T1 engine types and plugin-authoring … T5 social posts), stability (`stable`, `undocumented`, `fragile`) and the build it was checked on in the answer itself, T1 facts included, for example `$.audio.play`: T1 (engine types) · <its stability> · checked on <the build the tool reports>. End every answer with a line that starts `Rating:` and gives the tier, stability and build of the facts it rests on, in the form `Rating: <tier> · <stability> · checked on <build>`, each filled from what `kb_read` and `api_lookup` returned, never from this example. `api_lookup` reports only T1 and the build: take the stability from the concept that covers the name (such as `api/audio`), or write "stability not rated" when no concept covers it. A T4 or T5, `undocumented` or `fragile` fact is a lead: verify it with `api_lookup` before using it, and say so.

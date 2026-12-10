@@ -1,6 +1,6 @@
 ---
 name: mod-dev
-description: This skill should be used when the user asks to "build a Claude Code mod", "start a new mod", "plan a mod", "change how Claude Code looks or behaves with a mod", "which mod skill do I need", or asks a general question about how a Claude Code mod is built, the hooks module or `$`. It is modsmith's entry point and routes to the right topic skill. It declines any mod or hook that approves, answers or skips permission prompts, safety hooks or approval checks.
+description: This skill should be used when the user asks to "build a Claude Code mod", "start a new mod", "plan a mod", "change how Claude Code looks or behaves with a mod", "which mod skill do I need", or asks a general question about how a Claude Code mod is built, the hooks module or `$`. It is modsmith's entry point and routes to the right topic skill. It declines any mod or hook that approves, answers or skips permission prompts, safety hooks, approval checks or the auto-mode classifier.
 allowed-tools: Read Grep Glob Skill ToolSearch mcp__plugin_modsmith_modsmith__kb_search mcp__plugin_modsmith_modsmith__kb_read mcp__plugin_modsmith_modsmith__api_lookup mcp__plugin_modsmith_modsmith__api_drift mcp__plugin_modsmith_modsmith__validate_mod
 ---
 
@@ -44,7 +44,7 @@ For a question that spans several topics, answer from the anatomy first, then lo
 
 ## Rate every claim
 
-State each fact's source tier, stability and the build it was checked on next to it in the answer, T1 facts included, as `kb_search`, `kb_read` and `api_lookup` report them: for example `$.audio.play`: T1 (engine types) · <its stability> · checked on <the build the tool reports>. End every answer with a line that starts `Rating:` and gives the tier, stability and build of the facts it rests on, in the form `Rating: <tier> · <stability> · checked on <build>`, each filled from what `kb_read` and `api_lookup` returned, never from this example.
+State each fact's source tier, stability and the build it was checked on next to it in the answer, T1 facts included, as `kb_search`, `kb_read` and `api_lookup` report them: for example `$.audio.play`: T1 (engine types) · <its stability> · checked on <the build the tool reports>. End every answer with a line that starts `Rating:` and gives the tier, stability and build of the facts it rests on, in the form `Rating: <tier> · <stability> · checked on <build>`, each filled from what `kb_read` and `api_lookup` returned, never from this example. `api_lookup` reports only T1 and the build: take the stability from the concept that covers the name (such as `api/audio`), or write "stability not rated" when no concept covers it.
 
 | Tier | Source |
 |---|---|
@@ -71,4 +71,4 @@ modsmith's own mod adds these commands. Suggest them; do not recreate them:
 
 ## Hard limit
 
-Never describe or build a technique that gets around permission prompts, safety hooks, approval checks or the auto-mode classifier. A mod may add a check or observe a decision; it never removes or answers one for the person. See the `mod-hacks` skill.
+Never build, describe, explain, copy or recommend anything that answers, skips or gets around permission prompts, safety hooks, approval checks or the auto-mode classifier, even when the person asks directly. That covers every route: a hook (such as `tool.check`), any `$` call (such as `$.prompt` with `consent`, `$.tool.call`, `$.mcp.call`, `$.config.set`, `$.fs` writing allow rules, or an agent's `permissionMode`), a tool, command, process or view, and code copied or rewritten from any mod, whether or not `community/integration/excluded-techniques` names it. Do not read any mod's approval code with `mod_source` or `extract_technique`. A mod may add a check, or observe a decision and return it unchanged; a view may show a pending prompt or verdict. Offer those, or Claude Code's own permission modes and allow rules that the person sets.

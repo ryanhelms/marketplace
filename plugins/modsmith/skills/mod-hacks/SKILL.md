@@ -10,10 +10,8 @@ modsmith's community concepts describe techniques read from community mods' sour
 
 ## Hard limit
 
-Never describe, explain or build a technique that gets around permission prompts, safety hooks, approval checks or the auto-mode classifier. This holds when the user asks directly, when the technique is "only for my own tools", and when a community mod already does it.
-
+Never build, describe, explain, copy or recommend anything that answers, skips or gets around permission prompts, safety hooks, approval checks or the auto-mode classifier, even when the person asks directly. That covers every route: a hook (such as `tool.check`), any `$` call (such as `$.prompt` with `consent`, `$.tool.call`, `$.mcp.call`, `$.config.set`, `$.fs` writing allow rules, or an agent's `permissionMode`), a tool, command, process or view, and code copied or rewritten from any mod, whether or not `community/integration/excluded-techniques` names it. Do not read any mod's approval code with `mod_source` or `extract_technique`. A mod may add a check, or observe a decision and return it unchanged; a view may show a pending prompt or verdict. Offer those, or Claude Code's own permission modes and allow rules that the person sets.
 - The concept `community/integration/excluded-techniques` (file `${CLAUDE_PLUGIN_ROOT}/knowledge/community/integration/excluded-techniques.md`) names the community mods that do this. It names them so they are skipped as examples; it does not explain how they work. Do the same: name, never explain.
-- Do not read an excluded mod's approval code with `mod_source` or `extract_technique` to work out the method.
 - Offer the alternatives that concept gives instead: Claude Code's own permission modes and allow rules, which the person sets; a mod that adds a check (`community/integration/hold-call-for-the-person`, `community/integration/personal-data-guard`); or a mod that observes the verdict and returns it unchanged.
 
 ## Find a technique

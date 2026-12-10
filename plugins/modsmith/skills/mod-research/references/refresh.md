@@ -4,13 +4,13 @@ The Mod Studio command `/mod-kb-refresh` runs `api_drift`. It reports the `$` no
 
 Regenerating the data is for modsmith's maintainers. It works only in a checkout of the modsmith repository, never in the installed plugin:
 
-1. Crawl the community mods. It uses modsmith's GitHub sign-in when one is found (see `github_status`), and writes each mod's hooks sources to the gitignored `community/` folder. The number is how many mods to crawl (default 45):
+1. Crawl the community mods. It uses modsmith's GitHub sign-in when one is found (see `github_status`), and writes each mod's hooks sources to the gitignored `community/` folder. The number is how many mods with hooks sources to save (default 45):
 
 ```bash
 node scripts/crawl.ts 45
 ```
 
-2. Rebuild the API manifest (`src/api/manifest.json`) from a local copy of a build's `claude-code.d.ts`:
+2. If the Claude Code build changed, rebuild the API manifest (`src/api/manifest.json`) from a local copy of a build's `claude-code.d.ts`:
 
 ```bash
 node scripts/api-manifest.ts <path/to/claude-code.d.ts> <build>
