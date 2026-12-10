@@ -7,6 +7,13 @@ All notable changes to this project are documented here. Versions follow
 
 ## [Unreleased]
 
+## [1.12.1] - 2026-12-10
+
+### Fixed
+
+- deploy plugin-forge 0.2.1 (bf64f8b)
+  Vendors plugin-forge 0.2.1 from ryanhelms/plugin-forge@b025125 (fixes YAML escaping in generated local sync-ryanhelms-deps.yml).
+
 ## [1.12.0] - 2026-12-10
 
 ### Added
