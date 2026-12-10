@@ -7,6 +7,13 @@ All notable changes to this project are documented here. Versions follow
 
 ## [Unreleased]
 
+## [1.13.3] - 2026-12-10
+
+### Fixed
+
+- deploy plugin-forge 0.3.1 (0796d38)
+  Vendors plugin-forge 0.3.1 with nested pluginPath/monorepo site support and *.spec.ts(x) Vitest isolation for claude plugin test.
+
 ## [1.13.2] - 2026-12-10
 
 ### Fixed
