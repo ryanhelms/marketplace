@@ -9,9 +9,9 @@ Run a deterministic static audit plus a semantic quality review for **project** 
 
 ## Pass 1: Deterministic Static Audit
 
-1. Call `rules_status` and `rules_audit(scope: "project")` (and `rules_audit(scope: "global")` if global rulebook is installed).
+1. Call `rules_status`, `rules_audit(scope: "project")`, and `rules_explain(scope: "project")` (and `scope: "global"` if global rulebook is installed).
 2. For any finding carrying a `docUri`, call `docs_read(uri: finding.docUri)` when extra remediation detail is needed.
-3. Report all errors and warnings by severity (including hub freshness, local edits to pulled hub files, or absolute machine paths leaked into committed `.rules/config.json`) along with the budget table:
+3. Report all errors and warnings by severity (including legacy v2 config needing `rules_migrate_config`, multi-hub freshness, policy lock violations `locked_rule_excluded` / `locked_rule_override_attempt` / `locked_rule_tampered`, inheritance cycles or transitive ref conflicts, local edits to pulled hub files, or absolute machine paths leaked into committed `.rules/config.json`) along with the per-hub (`budgetByOrigin`) and total budget table:
    - `AGENTS.md` bytes vs Antigravity's **24,000 B** per-file cap
    - Combined `AGENTS.md` bytes vs Codex's **32,768 B** `project_doc_max_bytes` cap
    - `AGENTS.md` line count vs Claude Code's **200-line** adherence target

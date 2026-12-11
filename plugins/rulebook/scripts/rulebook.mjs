@@ -11,7 +11,6 @@ import {
   upsertRule,
 } from '../lib/compiler.mjs';
 import {
-  auditGlobal,
   initGlobal,
   planGlobalProjections,
   removeGlobalRule,
@@ -19,6 +18,8 @@ import {
   upsertGlobalRule,
 } from '../lib/global.mjs';
 import {
+  configureHubInheritance,
+  explainRules,
   getRulebookStatus,
   initHub,
   listHubCatalog,
@@ -26,13 +27,15 @@ import {
   pullHubRules,
   readHubRule,
   registerHub,
+  reorderHubSubscriptions,
   resolveHub,
   searchHubRules,
   storeHubRule,
   subscribeToHub,
   unregisterHub,
+  unsubscribeFromHub,
 } from '../lib/hub.mjs';
-import { auditRepo } from '../lib/auditor.mjs';
+import { auditGlobalRepo, auditRepo } from '../lib/auditor.mjs';
 import { migrateRepo } from '../lib/migrator.mjs';
 import {
   getCrossProviderMatrix,
@@ -44,6 +47,7 @@ import {
   globalRulesDir,
   loadCanonicalRules,
   loadCanonicalRulesFromDir,
+  migrateConfig,
   normalizeRuleRelPath,
   resolveRepoRoot,
 } from '../lib/config.mjs';
@@ -54,7 +58,7 @@ const LIB_DIR = fileURLToPath(new URL('../lib', import.meta.url));
 function parseFlags(argv) {
   const positionals = [];
   const flags = {};
-  const multi = new Set(['path', 'harness', 'pack', 'include', 'exclude']);
+  const multi = new Set(['path', 'harness', 'pack', 'include', 'exclude', 'extends', 'pack-extends', 'required-pack']);
   for (let i = 0; i < argv.length; i += 1) {
     const token = argv[i];
     if (token === '--') {
@@ -110,24 +114,29 @@ function usage() {
       'Usage:',
       '  rulebook mcp',
       '  rulebook status [--repo <dir>]',
+      '  rulebook explain [--global | --repo <dir>] [--rule <filter>]',
+      '  rulebook config migrate [--global | --repo <dir>] [--apply]',
       '  rulebook init [--global | --repo <dir>] [--harnesses claude,codex,antigravity] [--agents-md-mode generated|managed-section] [--embed-sync] [--dry-run] [--force]',
       '  rulebook sync [--global | --repo <dir>] [--check] [--force]',
       '  rulebook check [--global | --repo <dir>]',
       '  rulebook audit [--global | --repo <dir>]',
       '  rulebook list [--global | --repo <dir>]',
       '  rulebook read <name> [--global | --repo <dir>]',
-      '  rulebook upsert <name> --mode <always|glob|on-demand|manual> [--global | --repo <dir>] [--description <text>] [--path <glob>...] [--overrides <hub/path>] [--harness <name>...] [--priority <n>] [--body <text> | --body-stdin]',
+      '  rulebook upsert <name> --mode <always|glob|on-demand|manual> [--global | --repo <dir>] [--description <text>] [--path <glob>...] [--overrides <hub/path>] [--locked] [--harness <name>...] [--priority <n>] [--body <text> | --body-stdin]',
       '  rulebook remove <name> [--global | --repo <dir>]',
       '  rulebook migrate [--repo <dir>] [--apply] [--remove-legacy] [--harnesses ...]',
-      '  rulebook hub init <dir> [--name <name>] [--description <text>] [--remote <url>] [--no-git-init] [--no-commit] [--set-default]',
+      '  rulebook hub init <dir> [--name <name>] [--description <text>] [--remote <url>] [--extends <hub[:packs]>...] [--required-packs <a,b>] [--no-git-init] [--no-commit] [--set-default]',
+      '  rulebook hub extend [--hub <name> | --hub-path <dir>] --parent <name> [--remote <url>] [--ref <ref>] [--packs <a,b>] [--remove] [--required-packs <a,b>] [--no-commit]',
       '  rulebook hub register [--name <name>] [--hub-path <dir>] [--remote <url>] [--set-default]',
       '  rulebook hub unregister <name>',
       '  rulebook hub list',
       '  rulebook hub browse [--hub <name>] [--hub-path <dir>] [--fetch]',
       '  rulebook hub read <rule-path> [--hub <name>] [--hub-path <dir>]',
       '  rulebook hub search <query> [--hub <name>] [--hub-path <dir>]',
-      '  rulebook hub store [<name>] [--hub <name>] [--from-repo-rule <rel>] [--mode <mode>] [--description <text>] [--path <glob>...] [--pack <pack>] [--link-local] [--no-commit] [--body <text> | --body-stdin]',
-      '  rulebook hub subscribe [--global | --repo <dir>] [--hub <name>] [--hub-path <dir>] [--remote <url>] [--packs a,b] [--include <r>...] [--exclude <r>...] [--ref <ref>] [--no-pull]',
+      '  rulebook hub store [<name>] [--hub <name>] [--from-repo-rule <rel>] [--mode <mode>] [--description <text>] [--path <glob>...] [--overrides <hub/rel>] [--locked] [--pack <pack>] [--pack-extends <p>...] [--link-local] [--no-commit] [--body <text> | --body-stdin]',
+      '  rulebook hub subscribe [--global | --repo <dir>] [--hub <name>] [--hub-path <dir>] [--remote <url>] [--packs a,b] [--include <r>...] [--exclude <r>...] [--ref <ref>] [--replace] [--before <h> | --after <h> | --position <n>] [--no-pull]',
+      '  rulebook hub unsubscribe <name> [--global | --repo <dir>] [--no-pull] [--force]',
+      '  rulebook hub reorder <hub1,hub2,...> [--global | --repo <dir>] [--no-pull]',
       '  rulebook hub sync|check [--global | --repo <dir>] [--check] [--fetch] [--force]',
       '  rulebook docs list|read|search|matrix ...',
       '',
@@ -148,16 +157,52 @@ async function handleHubCli(rest) {
 
   if (sub === 'init') {
     const dir = positionals[0] || flags['hub-path'];
-    if (!dir) throw new Error('Usage: rulebook hub init <dir> [--name <name>] [--no-commit]');
+    if (!dir) throw new Error('Usage: rulebook hub init <dir> [--name <name>] [--extends <hub>...] [--no-commit]');
     const res = initHub(dir, {
       name: flags.name,
       description: flags.description,
       remote: flags.remote,
       defaultBranch: flags['default-branch'] || 'main',
+      extendsHubs: Array.isArray(flags.extends) ? flags.extends : (flags.extends ? [flags.extends] : []),
+      requiredPacks: splitCsv(flags['required-packs'] ?? flags['required-pack']) ?? [],
       gitInit: !flags['no-git-init'],
       commit: !flags['no-commit'],
       register: !flags['no-register'],
       setDefault: Boolean(flags['set-default']),
+    });
+    printJson(res, res.ok);
+    return;
+  }
+
+  if (sub === 'extend') {
+    const resolved = resolveHub({
+      repoRoot,
+      hubName: flags.hub,
+      hubPath: flags['hub-path'] || positionals[0],
+    });
+    if (!resolved.ok) {
+      printJson(resolved, false);
+      return;
+    }
+    const action = flags.remove
+      ? 'remove'
+      : (!flags.parent && (flags['required-packs'] || flags['required-pack']))
+        ? 'set-required-packs'
+        : 'add';
+    const res = configureHubInheritance(resolved.dir, {
+      action,
+      parentName: flags.parent || null,
+      remote: flags.remote || null,
+      parentPath: flags['parent-path'] || null,
+      ref: flags.ref || null,
+      packs: flags.packs !== undefined || flags.pack !== undefined ? splitCsv(flags.packs ?? flags.pack) : undefined,
+      include: flags.include !== undefined ? splitCsv(flags.include) : undefined,
+      exclude: flags.exclude !== undefined ? splitCsv(flags.exclude) : undefined,
+      requiredPacks: flags['required-packs'] !== undefined || flags['required-pack'] !== undefined
+        ? splitCsv(flags['required-packs'] ?? flags['required-pack'])
+        : undefined,
+      commit: !flags['no-commit'],
+      commitMessage: flags['commit-message'] || null,
     });
     printJson(res, res.ok);
     return;
@@ -239,9 +284,12 @@ async function handleHubCli(rest) {
       harnesses: splitCsv(flags.harness),
       priority: flags.priority !== undefined ? Number.parseInt(String(flags.priority), 10) : undefined,
       id: flags.id,
+      overrides: flags.overrides,
+      locked: flags.locked !== undefined ? Boolean(flags.locked) : undefined,
       body,
       pack: Array.isArray(flags.pack) ? flags.pack[0] : flags.pack ?? null,
       packDescription: flags['pack-description'] || '',
+      packExtends: flags['pack-extends'] !== undefined ? splitCsv(flags['pack-extends']) : null,
       fromRepoRoot: flags['from-repo-rule'] ? repoRoot : null,
       fromRepoRule: flags['from-repo-rule'] || null,
       linkLocal: Boolean(flags['link-local']),
@@ -267,9 +315,41 @@ async function handleHubCli(rest) {
       packs,
       include,
       exclude,
+      replace: Boolean(flags.replace),
+      before: flags.before || null,
+      after: flags.after || null,
+      position: flags.position !== undefined ? Number.parseInt(String(flags.position), 10) : null,
       pull: !flags['no-pull'],
       force: Boolean(flags.force),
       fetch: Boolean(flags.fetch),
+    });
+    printJson(res, res.ok);
+    return;
+  }
+
+  if (sub === 'unsubscribe') {
+    const hubName = positionals[0] || flags.hub;
+    if (!hubName) throw new Error('Usage: rulebook hub unsubscribe <hub-name> [--global | --repo <dir>]');
+    const res = unsubscribeFromHub({
+      repoRoot: isGlobal ? null : repoRoot,
+      scope: isGlobal ? 'global' : 'project',
+      hubName,
+      pull: !flags['no-pull'],
+      force: Boolean(flags.force),
+    });
+    printJson(res, res.ok);
+    return;
+  }
+
+  if (sub === 'reorder') {
+    const order = splitCsv(positionals[0] || flags.order) ?? [];
+    if (order.length === 0) throw new Error('Usage: rulebook hub reorder <hub1,hub2,...> [--global | --repo <dir>]');
+    const res = reorderHubSubscriptions({
+      repoRoot: isGlobal ? null : repoRoot,
+      scope: isGlobal ? 'global' : 'project',
+      order,
+      pull: !flags['no-pull'],
+      force: Boolean(flags.force),
     });
     printJson(res, res.ok);
     return;
@@ -317,6 +397,30 @@ async function main() {
     return;
   }
 
+  if (cmd === 'explain') {
+    const res = explainRules({
+      repoRoot: isGlobal ? null : repoRoot,
+      scope: isGlobal ? 'global' : 'project',
+      ruleFilter: flags.rule || positionals[0] || null,
+    });
+    printJson(res, res.ok);
+    return;
+  }
+
+  if (cmd === 'config') {
+    const sub = positionals[0];
+    if (sub === 'migrate') {
+      const res = migrateConfig({
+        repoRoot: isGlobal ? null : repoRoot,
+        scope: isGlobal ? 'global' : 'project',
+        dryRun: !flags.apply,
+      });
+      printJson(res, res.ok);
+      return;
+    }
+    throw new Error('Usage: rulebook config migrate [--global | --repo <dir>] [--apply]');
+  }
+
   if (cmd === 'init') {
     const res = isGlobal
       ? initGlobal({
@@ -353,7 +457,7 @@ async function main() {
   }
 
   if (cmd === 'audit') {
-    const res = isGlobal ? auditGlobal() : auditRepo(repoRoot);
+    const res = isGlobal ? auditGlobalRepo() : auditRepo(repoRoot);
     printJson(res, res.ok);
     return;
   }
@@ -458,6 +562,7 @@ async function main() {
       priority: flags.priority !== undefined ? Number.parseInt(String(flags.priority), 10) : undefined,
       id: flags.id,
       overrides: flags.overrides,
+      locked: flags.locked !== undefined ? Boolean(flags.locked) : undefined,
       body,
       sync: !flags['no-sync'],
       force: Boolean(flags.force),

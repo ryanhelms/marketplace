@@ -12,7 +12,6 @@ import {
   upsertRule,
 } from './compiler.mjs';
 import {
-  auditGlobal,
   initGlobal,
   planGlobalProjections,
   removeGlobalRule,
@@ -20,6 +19,8 @@ import {
   upsertGlobalRule,
 } from './global.mjs';
 import {
+  configureHubInheritance,
+  explainRules,
   getRulebookStatus,
   initHub,
   listHubCatalog,
@@ -27,13 +28,15 @@ import {
   pullHubRules,
   readHubRule,
   registerHub,
+  reorderHubSubscriptions,
   resolveHub,
   searchHubRules,
   storeHubRule,
   subscribeToHub,
   unregisterHub,
+  unsubscribeFromHub,
 } from './hub.mjs';
-import { auditRepo } from './auditor.mjs';
+import { auditGlobalRepo, auditRepo } from './auditor.mjs';
 import { migrateRepo } from './migrator.mjs';
 import {
   MATRIX_TOPICS,
@@ -49,6 +52,7 @@ import {
   globalRulesDir,
   loadCanonicalRules,
   loadCanonicalRulesFromDir,
+  migrateConfig,
   normalizeRuleRelPath,
   resolveRepoRoot,
 } from './config.mjs';
@@ -434,6 +438,10 @@ function buildToolDefinitions(defaultCwd = process.cwd(), env = process.env) {
             type: 'string',
             description: 'Optional pulled hub rule path (e.g. "hub/personal/stacks/node-esm.md") that this local rule overrides.',
           },
+          locked: {
+            type: 'boolean',
+            description: 'Optional boolean marking a rule locked (used mainly in hub rules).',
+          },
           body: { type: 'string' },
           sync: { type: 'boolean' },
           force: { type: 'boolean' },
@@ -450,13 +458,14 @@ function buildToolDefinitions(defaultCwd = process.cwd(), env = process.env) {
             priority: a.priority,
             id: a.id,
             overrides: a.overrides,
+            locked: a.locked,
             body: a.body,
             sync: a.sync ?? true,
             force: Boolean(a.force),
             env,
           });
           if (!result.ok) return { ...result, guidance: getCrossProviderMatrix(a.mode) };
-          const audit = auditGlobal(env);
+          const audit = auditGlobalRepo(env);
           return { ...result, budgets: audit.budgets, auditFindings: audit.findings };
         }
         const repoRoot = resolveTargetRepo(a, defaultCwd);
@@ -469,6 +478,7 @@ function buildToolDefinitions(defaultCwd = process.cwd(), env = process.env) {
           priority: a.priority,
           id: a.id,
           overrides: a.overrides,
+          locked: a.locked,
           body: a.body,
           sync: a.sync ?? true,
           force: Boolean(a.force),
@@ -533,9 +543,54 @@ function buildToolDefinitions(defaultCwd = process.cwd(), env = process.env) {
         },
       },
       handler: (a) => {
-        if ((a.scope ?? 'project') === 'global') return auditGlobal(env);
+        if ((a.scope ?? 'project') === 'global') return auditGlobalRepo(env);
         return auditRepo(resolveTargetRepo(a, defaultCwd), { env });
       },
+    },
+    {
+      name: 'rules_explain',
+      description:
+        'Inspect effective rules, resolved multi-hub inheritance DAG and layer order, override provenance chain, policy lock violations, and per-origin budget breakdown for project or global scope.',
+      inputSchema: {
+        type: 'object',
+        additionalProperties: false,
+        properties: {
+          scope: scopeProp,
+          repo_path: repoPathProp,
+          rule: {
+            type: 'string',
+            description: 'Optional substring filter matching rule relPath, id, slug, or originating hub name.',
+          },
+        },
+      },
+      handler: (a) =>
+        explainRules({
+          repoRoot: (a.scope ?? 'project') === 'global' ? null : resolveTargetRepo(a, defaultCwd),
+          scope: a.scope ?? 'project',
+          ruleFilter: a.rule ?? null,
+          env,
+        }),
+    },
+    {
+      name: 'rules_migrate_config',
+      description:
+        'Migrate legacy rulebook v1/v2 config (.rules/config.json or ~/.config/rulebook/config.json), .rules/local.json, and hub-lock.json to config v3 ("hubs: [...]") and lockfile v2. Defaults to dry_run: true.',
+      inputSchema: {
+        type: 'object',
+        additionalProperties: false,
+        properties: {
+          scope: scopeProp,
+          repo_path: repoPathProp,
+          dry_run: { type: 'boolean', description: 'Preview migration changes without writing files (default true).' },
+        },
+      },
+      handler: (a) =>
+        migrateConfig({
+          repoRoot: (a.scope ?? 'project') === 'global' ? null : resolveTargetRepo(a, defaultCwd),
+          scope: a.scope ?? 'project',
+          dryRun: a.dry_run ?? true,
+          env,
+        }),
     },
     {
       name: 'rules_migrate',
@@ -563,7 +618,7 @@ function buildToolDefinitions(defaultCwd = process.cwd(), env = process.env) {
     {
       name: 'hub_init',
       description:
-        'Initialize a centralized rulebook hub repository in a user-selected directory (scaffolds rulebook-hub.json, rules/, packs/base.json, README.md, auto-commits by default, and registers in ~/.config/rulebook/config.json).',
+        'Initialize a centralized rulebook hub repository in a user-selected directory (scaffolds rulebook-hub.json v2 with optional parent extends & requiredPacks, rules/, packs/base.json, README.md, auto-commits by default, and registers in ~/.config/rulebook/config.json).',
       inputSchema: {
         type: 'object',
         additionalProperties: false,
@@ -574,6 +629,16 @@ function buildToolDefinitions(defaultCwd = process.cwd(), env = process.env) {
           description: { type: 'string' },
           remote: { type: 'string', description: 'Optional git remote URL for the hub.' },
           default_branch: { type: 'string', description: 'Default git branch name (default "main").' },
+          extends: {
+            type: 'array',
+            items: { type: 'string' },
+            description: 'Optional parent hub names (or "parent:pack1,pack2" shorthand) that this hub inherits from.',
+          },
+          required_packs: {
+            type: 'array',
+            items: { type: 'string' },
+            description: 'Optional pack names always pulled whenever this hub is subscribed or extended.',
+          },
           git_init: { type: 'boolean', description: 'Run git init if not already a git repo (default true).' },
           commit: { type: 'boolean', description: 'Auto-commit scaffolded hub files locally (default true).' },
           register: { type: 'boolean', description: 'Register hub in ~/.config/rulebook/config.json (default true).' },
@@ -586,12 +651,70 @@ function buildToolDefinitions(defaultCwd = process.cwd(), env = process.env) {
           description: a.description,
           remote: a.remote,
           defaultBranch: a.default_branch ?? 'main',
+          extendsHubs: a.extends ?? [],
+          requiredPacks: a.required_packs ?? [],
           gitInit: a.git_init ?? true,
           commit: a.commit ?? true,
           register: a.register ?? true,
           setDefault: Boolean(a.set_default),
           env,
         }),
+    },
+    {
+      name: 'hub_extend',
+      description:
+        'Configure hub-to-hub inheritance (`extends`) and/or `requiredPacks` in a hub repository\'s rulebook-hub.json, refresh hub README.md, and auto-commit locally by default.',
+      inputSchema: {
+        type: 'object',
+        additionalProperties: false,
+        properties: {
+          action: {
+            type: 'string',
+            enum: ['add', 'remove', 'set-required-packs'],
+            description: 'Action to perform (default "add").',
+          },
+          hub_name: { type: 'string', description: 'Target child hub name (registered in global config).' },
+          hub_path: { type: 'string', description: 'Optional explicit local path to the child hub.' },
+          repo_path: repoPathProp,
+          parent_name: { type: 'string', description: 'Parent hub logical name to extend or remove.' },
+          parent_remote: { type: 'string', description: 'Optional parent hub git remote URL for transitive auto-resolution.' },
+          parent_path: { type: 'string', description: 'Optional relative path to parent hub.' },
+          parent_ref: { type: 'string', description: 'Optional git branch/tag/SHA pin for parent hub.' },
+          packs: { type: 'array', items: { type: 'string' }, description: 'Packs to inherit from parent (omit to inherit parent defaultPacks).' },
+          include: { type: 'array', items: { type: 'string' } },
+          exclude: { type: 'array', items: { type: 'string' } },
+          required_packs: {
+            type: 'array',
+            items: { type: 'string' },
+            description: 'Optional requiredPacks list on the target hub (always pulled whenever this hub is used).',
+          },
+          commit: { type: 'boolean', description: 'Auto-commit changed hub files locally (default true).' },
+          commit_message: { type: 'string' },
+        },
+      },
+      handler: (a) => {
+        const resolved = resolveHub({
+          repoRoot: resolveTargetRepo(a, defaultCwd),
+          hubName: a.hub_name,
+          hubPath: a.hub_path,
+          env,
+        });
+        if (!resolved.ok) return resolved;
+        return configureHubInheritance(resolved.dir, {
+          action: a.action ?? 'add',
+          parentName: a.parent_name ?? null,
+          remote: a.parent_remote ?? null,
+          parentPath: a.parent_path ?? null,
+          ref: a.parent_ref ?? null,
+          packs: a.packs,
+          include: a.include,
+          exclude: a.exclude,
+          requiredPacks: a.required_packs,
+          commit: a.commit ?? true,
+          commitMessage: a.commit_message ?? null,
+          env,
+        });
+      },
     },
     {
       name: 'hub_register',
@@ -661,20 +784,20 @@ function buildToolDefinitions(defaultCwd = process.cwd(), env = process.env) {
         }
         if (action === 'search') {
           if (!a.query) throw new Error('Argument "query" is required when action is "search"');
-          return searchHubRules(resolved.dir, a.query);
+          return searchHubRules(resolved.dir, a.query, { env });
         }
-        return listHubCatalog(resolved.dir);
+        return listHubCatalog(resolved.dir, { includeInherited: true, fetch: Boolean(a.fetch), env });
       },
     },
     {
       name: 'hub_store',
       description:
-        'Store a canonical rule into a centralized rulebook hub (either directly or by promoting an existing project rule via from_repo_rule), optionally add it to a pack, refresh hub README.md, and auto-commit locally by default.',
+        'Store a canonical rule into a centralized rulebook hub (either directly or by promoting an existing project rule via from_repo_rule), with optional locked: true policy lock, cross-hub overrides, pack assignment (including cross-hub pack extends), README refresh, and local auto-commit.',
       inputSchema: {
         type: 'object',
         additionalProperties: false,
         properties: {
-          hub_name: { type: 'string', description: 'Registered hub name (defaults to project hub or defaultHub).' },
+          hub_name: { type: 'string', description: 'Registered hub name (defaults to first project hub or defaultHub).' },
           hub_path: { type: 'string', description: 'Optional explicit local hub path.' },
           repo_path: repoPathProp,
           from_repo_rule: {
@@ -691,9 +814,22 @@ function buildToolDefinitions(defaultCwd = process.cwd(), env = process.env) {
           harnesses: { type: 'array', items: { type: 'string', enum: VALID_HARNESSES } },
           priority: { type: 'integer' },
           id: { type: 'string' },
+          overrides: {
+            type: 'string',
+            description: 'Optional parent hub rule to override (e.g. "org-base/global/testing.md").',
+          },
+          locked: {
+            type: 'boolean',
+            description: 'Mark rule as policy-locked (blocks downstream child hubs and repos from excluding or overriding it).',
+          },
           body: { type: 'string' },
           pack: { type: 'string', description: 'Optional pack name in packs/<pack>.json to include this rule in.' },
           pack_description: { type: 'string' },
+          pack_extends: {
+            type: 'array',
+            items: { type: 'string' },
+            description: 'Optional extends list for the pack (supports intra-hub packs and cross-hub "<parent-hub>:<pack>").',
+          },
           link_local: {
             type: 'boolean',
             description: 'When promoting from_repo_rule, replace the local copy with a hub subscription and pull immediately.',
@@ -720,9 +856,12 @@ function buildToolDefinitions(defaultCwd = process.cwd(), env = process.env) {
           harnesses: a.harnesses,
           priority: a.priority,
           id: a.id,
+          overrides: a.overrides,
+          locked: a.locked,
           body: a.body,
           pack: a.pack ?? null,
           packDescription: a.pack_description ?? '',
+          packExtends: a.pack_extends ?? null,
           fromRepoRoot: a.from_repo_rule ? repoRoot : null,
           fromRepoRule: a.from_repo_rule ?? null,
           linkLocal: Boolean(a.link_local),
@@ -736,11 +875,16 @@ function buildToolDefinitions(defaultCwd = process.cwd(), env = process.env) {
     {
       name: 'hub_subscribe',
       description:
-        'Attach or update a project or global scope subscription to a centralized rulebook hub (packs, include, exclude, ref) using portable config, and immediately pull + sync.',
+        'Manage 1-to-many centralized hub subscriptions for project (.rules/config.json v3) or global (~/.config/rulebook/config.json v3) scope. Upserts by hub name by default ("subscribe"), or supports "unsubscribe" and "reorder", then immediately pulls & syncs.',
       inputSchema: {
         type: 'object',
         additionalProperties: false,
         properties: {
+          action: {
+            type: 'string',
+            enum: ['subscribe', 'unsubscribe', 'reorder'],
+            description: 'Subscription action (default "subscribe" upserts by hub name).',
+          },
           scope: scopeProp,
           repo_path: repoPathProp,
           hub_name: { type: 'string' },
@@ -750,15 +894,51 @@ function buildToolDefinitions(defaultCwd = process.cwd(), env = process.env) {
           packs: { type: 'array', items: { type: 'string' } },
           include: { type: 'array', items: { type: 'string' } },
           exclude: { type: 'array', items: { type: 'string' } },
+          replace: { type: 'boolean', description: 'Replace the entire hubs[] list instead of upserting (default false).' },
+          before: { type: 'string', description: 'Insert/move this hub immediately before the named hub in hubs[].' },
+          after: { type: 'string', description: 'Insert/move this hub immediately after the named hub in hubs[].' },
+          position: { type: 'integer', description: '0-based index in hubs[] when inserting/moving.' },
+          order: {
+            type: 'array',
+            items: { type: 'string' },
+            description: 'Complete ordered list of subscribed hub names when action is "reorder".',
+          },
           pull: { type: 'boolean', description: 'Immediately pull rules and sync projections (default true).' },
           force: { type: 'boolean' },
           fetch: { type: 'boolean' },
         },
       },
-      handler: (a) =>
-        subscribeToHub({
-          repoRoot: (a.scope ?? 'project') === 'global' ? null : resolveTargetRepo(a, defaultCwd),
-          scope: a.scope ?? 'project',
+      handler: (a) => {
+        const scope = a.scope ?? 'project';
+        const repoRoot = scope === 'global' ? null : resolveTargetRepo(a, defaultCwd);
+        const action = a.action ?? 'subscribe';
+        if (action === 'unsubscribe') {
+          if (!a.hub_name) throw new Error('Argument "hub_name" is required when action is "unsubscribe"');
+          return unsubscribeFromHub({
+            repoRoot,
+            scope,
+            hubName: a.hub_name,
+            pull: a.pull ?? true,
+            force: Boolean(a.force),
+            env,
+          });
+        }
+        if (action === 'reorder') {
+          if (!Array.isArray(a.order) || a.order.length === 0) {
+            throw new Error('Argument "order" is required when action is "reorder"');
+          }
+          return reorderHubSubscriptions({
+            repoRoot,
+            scope,
+            order: a.order,
+            pull: a.pull ?? true,
+            force: Boolean(a.force),
+            env,
+          });
+        }
+        return subscribeToHub({
+          repoRoot,
+          scope,
           hubName: a.hub_name,
           hubPath: a.hub_path,
           hubRemote: a.hub_remote,
@@ -766,11 +946,16 @@ function buildToolDefinitions(defaultCwd = process.cwd(), env = process.env) {
           packs: a.packs ?? [],
           include: a.include ?? [],
           exclude: a.exclude ?? [],
+          replace: Boolean(a.replace),
+          before: a.before ?? null,
+          after: a.after ?? null,
+          position: a.position ?? null,
           pull: a.pull ?? true,
           force: Boolean(a.force),
           fetch: Boolean(a.fetch),
           env,
-        }),
+        });
+      },
     },
     {
       name: 'hub_sync',

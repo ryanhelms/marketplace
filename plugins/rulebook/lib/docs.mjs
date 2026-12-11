@@ -490,7 +490,7 @@ const MATRIX_DATA = {
   hub: {
     topic: 'hub',
     guidance:
-      'Optional centralized hub repositories store shared `rules/` and composable `packs/*.json`. Subscribed rules materialize into `.rules/hub/<hub>/` with SHA-256 locking in `hub-lock.json` so Cloud, Remote Agents, Windows, and PR review work identically without symlinks or external imports.',
+      'Optional centralized hub repositories store shared `rules/` and composable `packs/*.json`. Config v3 supports 1-to-many ordered `hubs: [...]` subscriptions (project & global), hub-to-hub `extends` in `rulebook-hub.json` with transitive remote auto-resolution and diamond deduplication, cross-hub pack extends (`<parent-hub>:<pack>`), and strict policy locks (`locked: true` + hub `requiredPacks`). Subscribed rules materialize by originating hub into `.rules/hub/<origin-hub>/` with SHA-256 locking and topological `resolvedOrder` in `hub-lock.json` v2 so Cloud, Remote Agents, Windows, offline `.rules/sync.mjs`, and PR review work deterministically without symlinks or external imports.',
     providers: {
       claude: {
         projection: 'Materialized `.rules/hub/<hub>/` compiles into committed `AGENTS.md` / `.claude/rules/` / `.claude/skills/`',

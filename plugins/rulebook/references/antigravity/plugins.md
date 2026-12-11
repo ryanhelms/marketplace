@@ -15,6 +15,7 @@ verified: "2026-12-10"
 sources:
   - "https://antigravity.google/docs/plugins.md"
   - "https://antigravity.google/docs/build-plugins.md"
+  - "https://antigravity.google/docs/customization-discovery.md"
   - "https://antigravity.google/schemas/v1/plugin.json"
   - "https://antigravity.google/docs/hooks.md"
   - "https://antigravity.google/docs/mcp.md"
@@ -49,3 +50,10 @@ Always keep `skills/`, `agents/`, `rules/`, `scripts/`, `mcp_config.json`, and `
 
 - `agy plugin install` / `import` refuses plugins containing internal symlinks targeting outside the plugin root.
 - Multi-tool files (`.claude-plugin/`, `.codex-plugin/`, `.mcp.json`) emit warnings (never errors) in `agy plugin validate` and do not block installation.
+
+## Local Development & Zero-Install Debugging (`plugins.json`)
+
+- **Workspace auto-load inside the plugin repo**: Add `.agents/plugins.json` with `{"entries": [{"path": "."}]}` (excluded from marketplace vendoring). Opening the repository in Antigravity loads the repo root live as a workspace plugin (`skills/` + `mcp_config.json` with `${PLUGIN_ROOT}` = repo root) with zero install step.
+- **Global live-load across all workspaces**: Add `{"entries": [{"path": "/absolute/path/to/plugin-repo"}]}` to `~/.gemini/config/plugins.json` (Antigravity does **not** expand `~` in discovery manifests).
+- **Precedence & shadowing**: Workspace `.agents/plugins.json` beats global plugins; however, an installed copy in `~/.gemini/config/plugins/<name>/` takes precedence over global `~/.gemini/config/plugins.json` and silently shadows a same-named plugin. Remove or disable the installed copy when developing globally.
+- **Reload & validation**: Antigravity rereads skills and rules before each turn (`/skills reload` in CLI). Use `agy plugin validate --json <dir>` (filtering known multi-tool files `.mcp.json`, `mcp.json`, `AGENTS.md`, and shadowed root `plugin.json`) in CI.
