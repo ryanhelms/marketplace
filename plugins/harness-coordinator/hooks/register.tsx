@@ -19,7 +19,7 @@ import { NAV_TAG, type Live, type State } from './state'
 //
 // It acts on another session only when the person asks on the board: keys
 // typed into a mirrored session (mirror.tsx), a prompt or an answer sent to a
-// watched one (hands.tsx), a brief over agent-bus (bus.tsx). It starts a new
+// watched one (hands.tsx), a brief over agent-messaging@1 SPI (bus.tsx). It starts a new
 // session after the person confirms it, or, under `coordination.spawn: auto`
 // in the person's own config, a coordinator without asking (spawn.tsx). Its scan is
 // read-only (`claude agents --json`, `tmux list-panes`, `ps`). It writes only
@@ -59,7 +59,7 @@ export const register: Register = (on, options) => {
     lastTextFrame: 0,
     generation: 0,
   }
-  const state: State = { settings: defaultSettings(), scanMemory: emptyScanMemory(), facts: new Map(), cwd: '', isBusy: false, live, nav: startNav(), transcript: { key: null, size: -1 }, bus: { presence: [], inbox: '' }, hands: { watchers: new Map() }, options }
+  const state: State = { settings: defaultSettings(), scanMemory: emptyScanMemory(), facts: new Map(), cwd: '', isBusy: false, live, nav: startNav(), transcript: { key: null, size: -1 }, bus: { presence: [], eventOffset: 0 }, hands: { watchers: new Map() }, options }
 
   on('session.start', async ($, e, next) => {
     state.cwd = e.cwd
@@ -96,7 +96,7 @@ export const register: Register = (on, options) => {
       await update($, handsAtom, () => null)
       await findBus($, state).catch(() => undefined)
       state.bus.timer?.cancel()
-      if (state.bus.command) {
+      if (state.bus.provider) {
         state.bus.timer = $.clock.every(state.settings.bus.pollSeconds * 1000, () => void checkInbox($, state))
         // The dispatch tool is offered by the bus part, to coordinators only.
       }

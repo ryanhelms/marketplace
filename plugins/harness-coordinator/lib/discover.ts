@@ -4,6 +4,7 @@
 
 import { DEFAULT_POLICY, type Policy } from './model'
 import { modelFromArgs } from './provider' // provider part
+import type { AgentInvocationSession, HarnessDiscoveryDetectResult } from './spi'
 
 import type { AgentState, PaneRef } from '../types'
 
@@ -56,7 +57,7 @@ export type Settings = {
   /** `typeOnOpen`: opening a session on the board sends the person's keys to it at once. `header`: show the header.
    * `input`: draw the board for a mouse, for keys, or (`auto`) for a mouse where the surface reports clicks. */
   board: { typeOnOpen: boolean; header: boolean; input: 'auto' | 'mouse' | 'keys' }
-  /** Agent-to-agent messages. `command`: how to run agent-bus; found among the installed plugins when absent. */
+  /** Agent-to-agent messages via agent-messaging@1 SPI. `command` is deprecated and unused. */
   bus: { enabled: boolean; command?: string[]; pollSeconds: number }
   /** The policy a scope gets when its own config sets none. */
   coordination: Policy
@@ -79,7 +80,7 @@ const WAITING = [
 const WORKING = [/esc to interrupt/i, /ctrl\+c to interrupt/i, /Working \(\d/]
 
 // Non-Claude agents are found by the program a process runs. Claude sessions
-// come from `claude agents --json`, which already knows their state.
+// come from `agent-invocation@0.1` (falling back to `claude agents --json`), which already knows their state.
 const BUILTIN_AGENTS: { kind: string; pattern: RegExp }[] = [
   { kind: 'codex', pattern: /^codex$/ },
   { kind: 'aider', pattern: /^aider$/ },
@@ -87,6 +88,49 @@ const BUILTIN_AGENTS: { kind: string; pattern: RegExp }[] = [
   { kind: 'opencode', pattern: /^opencode$/ },
 ]
 const RUNNERS = new Set(['node', 'bun', 'deno', 'python', 'python3', 'npx'])
+
+export interface DiscoveredHarness {
+  readonly id: string
+  readonly binaries?: readonly string[]
+  readonly detected: boolean
+}
+
+function escapeRegex(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+}
+
+/** Extract non-Claude process matcher patterns from a `harness-discovery@1` `detect` payload. */
+export function harnessesFromDiscovery(result: HarnessDiscoveryDetectResult | undefined): DiscoveredHarness[] {
+  if (!result || !result.harnesses || typeof result.harnesses !== 'object') return []
+  const out: DiscoveredHarness[] = []
+  for (const [id, info] of Object.entries(result.harnesses)) {
+    if (!info || info.detected === false || id === 'claude') continue
+    const binaries = Array.isArray(info.metadata?.binaries)
+      ? info.metadata.binaries.filter((b): b is string => typeof b === 'string' && b.trim().length > 0)
+      : undefined
+    out.push({ id, binaries, detected: true })
+  }
+  return out
+}
+
+function discoveryPatterns(discovered: readonly DiscoveredHarness[] | undefined): { kind: string; pattern: RegExp }[] {
+  if (!discovered?.length) return BUILTIN_AGENTS
+  const out: { kind: string; pattern: RegExp }[] = []
+  const seen = new Set<string>()
+  for (const item of discovered) {
+    if (!item.detected || !item.id || item.id === 'claude') continue
+    const names = [item.id, ...(item.binaries ?? [])]
+      .map(name => name.trim())
+      .filter(name => /^[A-Za-z0-9._-]+$/.test(name))
+    if (!names.length) continue
+    out.push({ kind: item.id, pattern: new RegExp(`^(?:${names.map(escapeRegex).join('|')})$`) })
+    seen.add(item.id)
+  }
+  for (const builtin of BUILTIN_AGENTS) {
+    if (!seen.has(builtin.kind)) out.push(builtin)
+  }
+  return out
+}
 
 export function defaultSettings(): Settings {
   return {
@@ -111,14 +155,14 @@ function basename(path: string): string {
 }
 
 /** Which agent program a command line runs: `codex`, or undefined. */
-export function agentKindOf(args: string, settings: Settings): string | undefined {
+export function agentKindOf(args: string, settings: Settings, discovered?: readonly DiscoveredHarness[]): string | undefined {
   const tokens = args.trim().split(/\s+/)
   let program = basename(tokens[0] ?? '')
   if (RUNNERS.has(program) && tokens.length > 1) {
     const next = tokens.slice(1).find(token => !token.startsWith('-'))
     if (next) program = basename(next)
   }
-  for (const { kind, pattern } of [...BUILTIN_AGENTS, ...settings.extraAgents]) {
+  for (const { kind, pattern } of [...discoveryPatterns(discovered), ...settings.extraAgents]) {
     if (pattern.test(program)) return kind
   }
   return undefined
@@ -218,12 +262,60 @@ export function backgroundOf(item: Record<string, unknown>): { background?: true
   return out
 }
 
+export function parseSpiSessions(sessions: readonly AgentInvocationSession[]): AgentSession[] {
+  const out: AgentSession[] = []
+  for (const item of sessions) {
+    if (!item || typeof item !== 'object') continue
+    const rawId = item.sessionId ?? item.id ?? (item.pid !== undefined ? String(item.pid) : '')
+    if (!rawId) continue
+    const kind = typeof item.kind === 'string' && item.kind !== 'background' && item.kind !== 'interactive'
+      ? item.kind
+      : typeof item.harness === 'string' && item.harness
+        ? item.harness
+        : 'claude'
+    const key = typeof item.key === 'string' && item.key ? item.key : `${kind}:${rawId}`
+    const background =
+      item.background === true ||
+      item.isBackground === true ||
+      item.bg === true ||
+      (typeof item.kind === 'string' && (item.kind.toLowerCase() === 'bg' || item.kind.toLowerCase() === 'background'))
+    const bgId =
+      typeof item.bgId === 'string' && BG_ID.test(item.bgId)
+        ? item.bgId
+        : background && typeof item.id === 'string' && BG_ID.test(item.id)
+          ? item.id
+          : undefined
+    const startedAt =
+      typeof item.startedAt === 'number'
+        ? item.startedAt || 0
+        : typeof item.startedAt === 'string'
+          ? Date.parse(item.startedAt) || 0
+          : 0
+    out.push({
+      key,
+      kind,
+      name: String(item.name ?? item.target ?? rawId),
+      cwd: String(item.cwd ?? ''),
+      pid: Number(item.pid ?? 0),
+      startedAt,
+      state: stateOfClaude(item.status),
+      detail: typeof item.waitingFor === 'string' ? item.waitingFor : undefined,
+      source: kind === 'claude' ? 'claude-agents' : 'process',
+      ...(background ? { background: true as const } : {}),
+      ...(bgId ? { bgId } : {}),
+      ...(typeof item.model === 'string' ? { model: item.model } : {}),
+      ...(typeof item.effort === 'string' ? { effort: item.effort } : {}),
+    })
+  }
+  return out
+}
+
 /** Agent processes other than Claude, from the process list. The outermost one of a kind wins. */
-export function findProcessAgents(rows: PsRow[], settings: Settings): AgentSession[] {
+export function findProcessAgents(rows: PsRow[], settings: Settings, discovered?: readonly DiscoveredHarness[]): AgentSession[] {
   const byPid = new Map(rows.map(row => [row.pid, row]))
   const kindOf = new Map<number, string>()
   for (const row of rows) {
-    const kind = agentKindOf(row.args, settings)
+    const kind = agentKindOf(row.args, settings, discovered)
     if (kind) kindOf.set(row.pid, kind)
   }
   const out: AgentSession[] = []

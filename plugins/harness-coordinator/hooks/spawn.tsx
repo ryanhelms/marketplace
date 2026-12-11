@@ -25,6 +25,7 @@ import {
 } from '../lib/spawn'
 import { spawnPath } from '../lib/state'
 import type { Starting } from '../types'
+import { invokeSpi } from './spi'
 import { problem, readText, type State } from './state'
 
 // Starting sessions: from the board after the person confirms, and a coordinator without asking
@@ -127,7 +128,19 @@ async function startSession($: EngineInterface, state: State, starting: Starting
   // `claude agents` for it. The run is not read with `$.process.spawn`: leaving that loop kills
   // the child, and the types do not say the daemon is spared.
   if (starting.how === 'background' && !printed) {
-    // `--all`: a short brief may have finished, or the session failed, before this look.
+    const spiRes = await invokeSpi(
+      $,
+      state,
+      'agent-invocation@0.1',
+      'list-sessions',
+      { limit: 200 },
+      { requiredFeatures: ['list-sessions'], contractRange: '^0.1.0' },
+    ).catch(() => undefined)
+    if (spiRes?.ok && Array.isArray(spiRes.result?.sessions)) {
+      const found = startedBackgroundId(JSON.stringify(spiRes.result.sessions), starting.name, since)
+      if (found) return { bgId: found }
+    }
+    // Fail-open fallback to `claude agents --json --all` when no `agent-invocation@0.1` provider answered.
     const listed = await runIn($, ['claude', 'agents', '--json', '--all'], starting.folder, LOOK_MS)
     const found = listed.exitCode === 0 ? startedBackgroundId(listed.stdout, starting.name, since) : undefined
     if (found) return { bgId: found }
@@ -188,24 +201,39 @@ async function recordStart($: EngineInterface, state: State, record: SpawnRecord
 /**
  * Each started coordinator's record, brought up to date with the snapshot: `seen` once the
  * session is alive in it, `endedAt` when it is first found gone. Run by the scan-lock holder.
+ * Returns the latest version and parsed record read per scope so `autoStart` does not re-read them.
  */
-async function trackStarts($: EngineInterface, state: State, snapshot: Snapshot) {
+async function trackStarts(
+  $: EngineInterface,
+  state: State,
+  snapshot: Snapshot,
+  now: number,
+): Promise<Map<string, { readonly version: number | undefined; readonly record: SpawnRecord | undefined }>> {
+  const checked = new Map<string, { readonly version: number | undefined; readonly record: SpawnRecord | undefined }>()
   const dir = state.dir
-  if (!dir) return
-  const now = await $.clock.now()
+  if (!dir) return checked
   for (const scopeId of new Set((snapshot.spawns ?? []).map(item => item.scope))) {
     const path = spawnPath(dir, scopeId)
-    const version = (await $.fs.stat(path).catch(() => undefined))?.version
-    const record = version === undefined ? undefined : parseSpawnRecord(await readText($, path))
+    const [stat, raw] = await Promise.all([$.fs.stat(path).catch(() => undefined), readText($, path)])
+    const version = stat?.version
+    const record = version === undefined ? undefined : parseSpawnRecord(raw)
     const next = record && spawnUpdate(record, snapshot, now)
-    if (!next) continue
+    if (!next) {
+      checked.set(scopeId, { version, record })
+      continue
+    }
     const written = await $.fs.write(path, JSON.stringify(next), { ifVersion: version ?? 0 }).catch(() => undefined)
+    checked.set(scopeId, {
+      version: written?.isSet ? (written.version ?? version) : version,
+      record: written?.isSet ? next : record,
+    })
     // Never seen: say so where the person looks, with the way to clear it.
     if (written?.isSet && next.failed && !record.failed) {
       const scope = snapshot.scopes.find(item => item.id === scopeId)?.name ?? scopeId
       await failed($, state, 'spawn.unseen', `${next.name ?? 'The coordinator'} was never seen 10 minutes after it was started for ${scope}. No automatic start goes there until you delete ${path}`)
     }
   }
+  return checked
 }
 
 /**
@@ -219,19 +247,21 @@ async function trackStarts($: EngineInterface, state: State, snapshot: Snapshot)
  * note alone.
  * `snapshot`: with each session's own latest state laid over it.
  */
-export async function autoStart($: EngineInterface, state: State, snapshot: Snapshot, leases: Lease[]) {
+export async function autoStart($: EngineInterface, state: State, snapshot: Snapshot, leases: Lease[], nowArg?: number) {
   const dir = state.dir
   if (!dir) return
-  await trackStarts($, state, snapshot)
+  const now = nowArg ?? (await $.clock.now())
+  const checked = await trackStarts($, state, snapshot, now)
   if (state.settings.coordination.spawn !== 'auto') return
   const inFlight = (state.spawn ??= { inFlight: new Set() }).inFlight
   for (const scope of autoStartScopes(snapshot, leases, inFlight)) {
     inFlight.add(scope.id)
     try {
-      const now = await $.clock.now()
       const path = spawnPath(dir, scope.id)
-      const version = (await $.fs.stat(path).catch(() => undefined))?.version
-      if (version !== undefined && spawnHolds(parseSpawnRecord(await readText($, path)), snapshot, now)) continue
+      const prior = checked.get(scope.id)
+      const version = prior ? prior.version : (await $.fs.stat(path).catch(() => undefined))?.version
+      const existing = prior ? prior.record : version === undefined ? undefined : parseSpawnRecord(await readText($, path))
+      if (version !== undefined && spawnHolds(existing, snapshot, now)) continue
       const starting = await prepareStart($, scope, 'coordinator', snapshot)
       const record: SpawnRecord = typeof starting === 'string' ? { scope: scope.id, at: now, failed: true } : { scope: scope.id, at: now, name: starting.name }
       const written = await recordStart($, state, record, version ?? 0)

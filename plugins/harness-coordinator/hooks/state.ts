@@ -1,6 +1,13 @@
 import type { EngineInterface, Register } from 'claude-code'
 
 import type { Presence } from '../lib/bus'
+import type {
+  SpiContractId,
+  SpiInjectedProvidersMap,
+  SpiProviderRecord,
+  SpiUserBindingsFile,
+  SpiWorkspaceBindingsFile,
+} from '../lib/spi'
 import type { Settings } from '../lib/discover'
 import { describe, note, type ErrorLog } from '../lib/errors'
 import { BOARD_PANE } from '../lib/features'
@@ -151,6 +158,49 @@ export type ScanRounds = {
   /** The standing "need you" line as last shown, and the timer that keeps it from running out. */
   needText?: string
   needTimer?: { cancel: () => void }
+  /** Serialized atom snapshots last confirmed, so unchanged rounds skip redundant `read(atom)` IPC calls. */
+  busIdsText?: string
+  leasesText?: string
+  offerText?: string
+  declinedSynced?: boolean
+}
+
+export interface SpiCachedHome {
+  readonly at: number
+  readonly home?: string
+  readonly xdgConfigHome?: string
+  readonly spiHome?: string
+}
+
+export interface SpiCachedBind {
+  readonly at: number
+  readonly value?: string
+}
+
+export interface SpiCachedValue<T> {
+  readonly at: number
+  readonly value: T
+}
+
+export interface SpiCache {
+  home?: SpiCachedHome
+  homeInFlight?: Promise<SpiCachedHome>
+  binds: Partial<Record<SpiContractId, SpiCachedBind>>
+  bindsInFlight: Partial<Record<SpiContractId, { readonly at: number; readonly promise: Promise<string | undefined> }>>
+  spiHomeExists?: { readonly at: number; readonly spiHome: string; readonly exists: boolean }
+  spiHomeExistsInFlight?: { readonly spiHome: string; readonly at: number; readonly promise: Promise<boolean> }
+  userBindings?: { readonly at: number; readonly spiHome: string; readonly value: SpiUserBindingsFile | undefined }
+  userBindingsInFlight?: { readonly spiHome: string; readonly at: number; readonly promise: Promise<SpiUserBindingsFile | undefined> }
+  wsBindings: Map<string, SpiCachedValue<SpiWorkspaceBindingsFile | undefined>>
+  wsBindingsInFlight: Map<string, { readonly at: number; readonly promise: Promise<SpiWorkspaceBindingsFile | undefined> }>
+  providers: Map<string, { readonly at: number; readonly spiHome: string; readonly records: readonly SpiProviderRecord[] }>
+  providersInFlight: Map<string, { readonly spiHome: string; readonly at: number; readonly promise: Promise<readonly SpiProviderRecord[]> }>
+}
+
+export interface SpiState {
+  injected?: SpiInjectedProvidersMap
+  subscribedMessaging?: string
+  cache?: SpiCache
 }
 
 export type State = {
@@ -180,8 +230,18 @@ export type State = {
   live: Live
   /** Where the person is on the board. Kept in an atom too, which a reload reads back. */
   nav: Nav
-  /** agent-bus as found on this machine, and this session's place on it. */
-  bus: { command?: string[]; root?: string; busId?: string; presence: Presence[]; inbox: string; timer?: { cancel: () => void } } & BusPart
+  /** Active agent-messaging@1 SPI provider and this session's place on it. */
+  bus: {
+    provider?: string
+    features?: readonly string[]
+    maxBodyBytes?: number
+    busId?: string
+    presence: Presence[]
+    eventOffset: number
+    timer?: { cancel: () => void }
+  } & BusPart
+  /** Optional SPI runtime overrides (e.g., injected mock providers in tests, subscription cache). */
+  spi?: SpiState
   /**
    * Driving a session from inside it. `watchers`: the boards watching this
    * session, each until a time. `held`: the request this session holds.
