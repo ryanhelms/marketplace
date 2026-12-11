@@ -46,10 +46,10 @@ Northstar turns every repository's GitHub Wiki, Issues, Discussions, Milestones,
 
 All tools are available via the `northstar` MCP server or `node scripts/northstar.mts <cmd>`:
 
-- `northstar_status` / `status` — Inspect repo, Wiki/Discussions readiness, installed CLIs (`gh`, `claude`, `codex`, `agent-bus`), and current North Star scorecard.
+- `northstar_status` / `status` — Inspect repo, Wiki/Discussions readiness, discovered harnesses (`harness-discovery@1`), messaging transport (`agent-messaging@1`), invocation targets (`agent-invocation@0.1`), and current North Star scorecard.
 - `northstar_init` / `init` — Bootstrap labels and canonical GitHub Wiki pages.
 - `northstar_harvest` / `harvest` — Build the full Reality Dossier (Wiki + git commits + PRs + Releases + Issues/human pins + Milestones + Discussions + Projects v2).
-- `northstar_validate` / `validate` — Verify schema, unique `rm-NNN` IDs, acyclic DAG, critical path, and public secret/path hygiene.
+- `northstar_validate` / `validate` — Verify schema, unique `rm-NNN` IDs, acyclic DAG, critical path, and `dlp-sanitizer@0.1` / built-in public secret/path hygiene.
 - `northstar_render` / `render` — Deterministically render all wiki pages and Mermaid diagrams from a registry.
 - `northstar_merge` — Merge tri-agent Round 1/Round 2 proposals & votes while honoring `human_pin: true`.
 - `northstar_step_upsert` — Directly pin, add, or update a single roadmap step.

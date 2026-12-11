@@ -32,11 +32,11 @@ Use the MCP tool `northstar_webhook_route` or CLI:
 node scripts/northstar.mts webhook-route --event release --file payload.json
 ```
 
-## Attaching to `agent-bus` Without Modifying `agent-bus` Core
+## Attaching to `agent-messaging@1` & Subprocess Bridges
 
-Northstar ships a native `agent-bus` **`SubprocessExtension` worker** (`SubprocessProtocolVersion = 1`) at `node scripts/northstar.mts extension`. Register it in `~/.config/agent-bus/config.json` (`type: "subprocess"`, `mode: "bridge"`, `rooms: ["roadmap-*"]`, `markers: ["NORTHSTAR-EVENT", "NORTHSTAR-SWARM", "DECISION"]`) so `agent-bus`'s `ExtensionHost` handles durable NATS JetStream sequence checkpoints, pause kill switches, secret scrubbing, and DLQ replay while `agent-bus` stays strictly transport-only.
+Northstar dispatches outbound webhook room notifications (`dispatchWebhookDecisionViaSpi`) through the active `agent-messaging@1` SPI provider (`send`, `rooms`, `webhook-verify`) with zero hardcoded messaging daemon coupling, and also ships a `SubprocessExtension` worker (`SubprocessProtocolVersion = 1`) at `node scripts/northstar.mts extension` with crash-safe disk spooling (`ackInbound` / `nackInbound`).
 
-For Cloudflare Worker interop with `agent-bus`'s outbound `WebhookExtension`, use `verifyAgentBusWebhookSignature` from `lib/core/webhook-router.mts` (`X-Agent-Bus-Signature-256` + `X-Agent-Bus-Timestamp` replay-skew validation).
+For Cloudflare Worker and runtime interop with inbound messaging webhooks, `RouterHandler` supports standard `X-Agent-Messaging-*` headers on `/webhooks/agent-messaging` (alongside backward-compatible `X-Agent-Bus-*` headers on `/webhooks/agent-bus`) and accepts an injectable `MessagingWebhookVerifierStrategy` (backed by `agent-messaging@1` `webhook-verify` in Node 24 via `SpiMessagingWebhookVerifier`, or Web Crypto `WebCryptoMessagingWebhookVerifier` in Workers).
 
 ## Deploying as a Cloudflare Worker
 

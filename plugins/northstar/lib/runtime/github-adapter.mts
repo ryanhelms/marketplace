@@ -14,8 +14,8 @@ import {
   type ReconcileIssueInput,
 } from '../core/eip-orchestration.mts';
 import { RoadmapCoreFacade } from '../core/facade.mts';
-import { resolveAutonomyPolicy, scanPayloadMap } from '../core/pipeline.mts';
-import { parseTrajectoryNorthStars } from '../core/registry-codec.mts';
+import { resolveAutonomyPolicy } from '../core/pipeline.mts';
+import { parseTrajectoryNorthStars, renderRegistryMarkdown } from '../core/registry-codec.mts';
 import {
   CORE_VERSION,
   DEFAULT_AUTONOMY_MODE,
@@ -26,14 +26,24 @@ import {
   createEmptyRegistry,
   normalizeStep,
   type AutonomyMode,
+  type GraphAnalysis,
   type MergeDelta,
   type NorthStarObjective,
+  type PayloadScanResult,
   type RoadmapRegistry,
   type RoadmapRegistryInput,
   type StepTier,
+  type ValidationResult,
   type WikiProjectionMode,
 } from '../core/types.mts';
 import { RoadmapStorageService, type StorageServiceDependencies } from './roadmap-storage.mts';
+import {
+  NorthstarSpiClient,
+  type AgentInvocationTarget,
+  type AgentMessagingRoomRecord,
+  type DiscoveredHarnessRecord,
+  type SpiResolutionOptions,
+} from './spi-port.mts';
 
 interface ExecResult {
   readonly ok: boolean;
@@ -90,20 +100,129 @@ function probeBinary(bin: string): BinaryProbe {
   }
 }
 
-export function detectEnvironment() {
+export interface MessagingEnvironmentSummary {
+  readonly available: boolean;
+  readonly connected: boolean;
+  readonly provider: string | null;
+  readonly transport: string;
+  readonly identity: string | null;
+  readonly rooms: readonly AgentMessagingRoomRecord[];
+}
+
+export interface InvocationEnvironmentSummary {
+  readonly available: boolean;
+  readonly provider: string | null;
+  readonly targets: readonly AgentInvocationTarget[];
+}
+
+export interface EnvironmentDetectionResult {
+  readonly git: BinaryProbe;
+  readonly gh: BinaryProbe;
+  readonly claude: BinaryProbe;
+  readonly codex: BinaryProbe;
+  readonly agentBus: BinaryProbe;
+  readonly harnesses: Readonly<Record<string, DiscoveredHarnessRecord>>;
+  readonly discoveryProvider: string | null;
+  readonly messaging: MessagingEnvironmentSummary;
+  readonly invocation: InvocationEnvironmentSummary;
+  readonly triAgentReady: boolean;
+  readonly hybridBusReady: boolean;
+}
+
+export function detectEnvironment(options: { readonly spi?: NorthstarSpiClient | undefined } = {}): EnvironmentDetectionResult {
+  const spi = options.spi ?? new NorthstarSpiClient();
   const git = probeBinary('git');
   const gh = probeBinary('gh');
-  const claude = probeBinary('claude');
-  const codex = probeBinary('codex');
-  const agentBus = probeBinary('agent-bus');
+  const discovery = spi.discovery.detectFast();
+  const claudeRec = discovery.harnesses.claude;
+  const codexRec = discovery.harnesses.codex;
+  const claude: BinaryProbe = claudeRec
+    ? { available: claudeRec.detected, version: claudeRec.binaryVersion ?? claudeRec.version }
+    : probeBinary('claude');
+  const codex: BinaryProbe = codexRec
+    ? { available: codexRec.detected, version: codexRec.binaryVersion ?? codexRec.version }
+    : probeBinary('codex');
+  const agentBus: BinaryProbe = { available: false, version: null };
+
   return {
     git,
     gh,
     claude,
     codex,
     agentBus,
+    harnesses: discovery.harnesses,
+    discoveryProvider: discovery.provider,
+    messaging: {
+      available: false,
+      connected: false,
+      provider: null,
+      transport: 'fallback',
+      identity: null,
+      rooms: [],
+    },
+    invocation: {
+      available: false,
+      provider: null,
+      targets: [],
+    },
     triAgentReady: claude.available && codex.available,
-    hybridBusReady: agentBus.available,
+    hybridBusReady: false,
+  };
+}
+
+export async function detectEnvironmentAsync(spi: NorthstarSpiClient = new NorthstarSpiClient()): Promise<EnvironmentDetectionResult> {
+  const git = probeBinary('git');
+  const gh = probeBinary('gh');
+  const [discovery, msgStatus, msgRooms, invTargets] = await Promise.all([
+    spi.discovery.detect(),
+    spi.messaging.status(),
+    spi.messaging.rooms(),
+    spi.invocation.listTargets(),
+  ]);
+
+  const claudeRec = discovery.harnesses.claude;
+  const codexRec = discovery.harnesses.codex;
+  const claudeTarget = invTargets.targets.find((t) => t.id === 'claude' || t.harness === 'claude');
+  const codexTarget = invTargets.targets.find((t) => t.id === 'codex' || t.harness === 'codex');
+
+  const claude: BinaryProbe = claudeRec
+    ? { available: claudeRec.detected, version: claudeRec.binaryVersion ?? claudeRec.version }
+    : claudeTarget
+      ? { available: claudeTarget.available, version: claudeTarget.version }
+      : probeBinary('claude');
+  const codex: BinaryProbe = codexRec
+    ? { available: codexRec.detected, version: codexRec.binaryVersion ?? codexRec.version }
+    : codexTarget
+      ? { available: codexTarget.available, version: codexTarget.version }
+      : probeBinary('codex');
+
+  const agentBus: BinaryProbe = msgStatus.available
+    ? { available: true, version: msgStatus.provider ? `${msgStatus.provider} (${msgStatus.transport})` : null }
+    : { available: false, version: null };
+
+  return {
+    git,
+    gh,
+    claude,
+    codex,
+    agentBus,
+    harnesses: discovery.harnesses,
+    discoveryProvider: discovery.provider,
+    messaging: {
+      available: msgStatus.available,
+      connected: msgStatus.connected,
+      provider: msgStatus.provider,
+      transport: msgStatus.transport,
+      identity: msgStatus.identity,
+      rooms: msgRooms.rooms,
+    },
+    invocation: {
+      available: invTargets.targets.length > 0,
+      provider: invTargets.provider,
+      targets: invTargets.targets,
+    },
+    triAgentReady: claude.available && codex.available,
+    hybridBusReady: msgStatus.available && msgStatus.connected,
   };
 }
 
@@ -280,14 +399,55 @@ export function bootstrapLabels({ repo, dryRun = false }: { readonly repo: strin
   return { ok: actions.every((a) => a.action !== 'label-error'), actions };
 }
 
-/** GoF Runtime Facade wrapping RoadmapCoreFacade + RoadmapStorageService + GitHub Channel Adapters. */
+export interface RuntimeStatusResult {
+  readonly ok: boolean;
+  readonly version: typeof CORE_VERSION;
+  readonly defaultAutonomyMode: AutonomyMode;
+  readonly environment: EnvironmentDetectionResult;
+  readonly repo: DetectedRepo;
+  readonly storage?: unknown;
+  readonly wiki?: {
+    readonly initialized: boolean;
+    readonly state: string;
+    readonly projectionState: string;
+    readonly hasTrajectory: boolean;
+    readonly hasRegistry: boolean;
+    readonly hasRoadmap: boolean;
+    readonly message: string | null;
+  } | undefined;
+  readonly scorecard?: unknown[] | undefined;
+  readonly counts?: unknown;
+  readonly error?: string | undefined;
+}
+
+export interface RuntimeValidateResult {
+  readonly ok: boolean;
+  readonly validation: ValidationResult;
+  readonly hygiene: PayloadScanResult;
+  readonly analysis: GraphAnalysis;
+}
+
+/** GoF Runtime Facade wrapping RoadmapCoreFacade + RoadmapStorageService + SPI & GitHub Channel Adapters. */
 export class NorthstarRuntimeFacade {
   readonly core: RoadmapCoreFacade;
   readonly storage: RoadmapStorageService;
+  readonly spi: NorthstarSpiClient;
 
-  constructor(options: { readonly webhookSecret?: string | undefined; readonly storageDeps?: StorageServiceDependencies | undefined } = {}) {
+  constructor(
+    options: {
+      readonly webhookSecret?: string | undefined;
+      readonly storageDeps?: StorageServiceDependencies | undefined;
+      readonly spi?: NorthstarSpiClient | undefined;
+      readonly spiOptions?: SpiResolutionOptions | undefined;
+    } = {},
+  ) {
     this.core = new RoadmapCoreFacade(options);
-    this.storage = new RoadmapStorageService({ bus: this.core.bus, ...options.storageDeps });
+    this.spi = options.spi ?? new NorthstarSpiClient(options.spiOptions);
+    this.storage = new RoadmapStorageService({
+      bus: this.core.bus,
+      dlpSanitizer: this.spi.dlp,
+      ...options.storageDeps,
+    });
   }
 
   /** Read-only repository + canonical branch + Wiki projection status (zero remote mutations). */
@@ -295,13 +455,48 @@ export class NorthstarRuntimeFacade {
     readonly repoPath?: string | undefined;
     readonly repo?: string | null | undefined;
     readonly wikiMode?: WikiProjectionMode | undefined;
-  } = {}) {
+  } = {}): RuntimeStatusResult {
+    const environment = detectEnvironment({ spi: this.spi });
+    return this.#buildStatus(options, environment);
+  }
+
+  /** Async SPI-aware repository status consulting harness-discovery@1, agent-messaging@1, and agent-invocation@0.1. */
+  async statusAsync(options: {
+    readonly repoPath?: string | undefined;
+    readonly repo?: string | null | undefined;
+    readonly wikiMode?: WikiProjectionMode | undefined;
+  } = {}): Promise<RuntimeStatusResult> {
+    const environment = await detectEnvironmentAsync(this.spi);
+    return this.#buildStatus(options, environment);
+  }
+
+  /** Validate registry via core pipeline and dlp-sanitizer@0.1 SPI pipeline (fail-closed on external errors, built-in fallback). */
+  async validateWithDlp(registry: RoadmapRegistry | RoadmapRegistryInput): Promise<RuntimeValidateResult> {
+    const coreRes = this.core.validate(registry);
+    const dlpRes = await this.spi.dlp.scanPayloadMapAsync({
+      'Roadmap-Registry.md': renderRegistryMarkdown(registry),
+    });
+    return {
+      ok: coreRes.validation.ok && dlpRes.ok,
+      validation: coreRes.validation,
+      hygiene: dlpRes,
+      analysis: coreRes.analysis,
+    };
+  }
+
+  #buildStatus(
+    options: {
+      readonly repoPath?: string | undefined;
+      readonly repo?: string | null | undefined;
+      readonly wikiMode?: WikiProjectionMode | undefined;
+    },
+    environment: EnvironmentDetectionResult,
+  ): RuntimeStatusResult {
     const repoPath = options.repoPath ?? process.cwd();
-    const environment = detectEnvironment();
     const repo = detectRepo(repoPath, options.repo ?? null);
     if (!repo.ok) {
       return {
-        ok: true as const,
+        ok: true,
         version: CORE_VERSION,
         defaultAutonomyMode: DEFAULT_AUTONOMY_MODE,
         environment,
@@ -779,7 +974,7 @@ export class NorthstarRuntimeFacade {
           if (res.ok) existingMilestones.push({ title: cmd.title });
         }
       } else if (cmd.kind === 'UpsertIssue') {
-        const bodyScan = scanPayloadMap({ [`issue:${cmd.stepId}`]: cmd.body });
+        const bodyScan = this.spi.dlp.scanPayloadMap({ [`issue:${cmd.stepId}`]: cmd.body });
         if (!bodyScan.ok) {
           return { ok: false as const, error: `Secret/path leak in issue body for ${cmd.stepId}`, findings: bodyScan.findings };
         }

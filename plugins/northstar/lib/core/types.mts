@@ -3,7 +3,7 @@
 // Zero Node.js host imports — executes identically in browsers, Workers, and Node 24+.
 
 export const SCHEMA_VERSION = 1 as const;
-export const CORE_VERSION = '0.3.0' as const;
+export const CORE_VERSION = '0.4.0' as const;
 
 export const DEFAULT_ROADMAP_BRANCH = 'northstar-roadmap' as const;
 export const DEFAULT_ROADMAP_REF = 'refs/heads/northstar-roadmap' as const;
@@ -247,6 +247,50 @@ export interface HygieneFinding {
   readonly rule: string;
   readonly source: string;
   readonly excerpt: string;
+}
+
+export interface PayloadScanResult {
+  readonly ok: boolean;
+  readonly findings: HygieneFinding[];
+  readonly provider?: string | undefined;
+  readonly failClosed?: boolean | undefined;
+}
+
+/** GoF Strategy / Port for synchronous payload secret & PII hygiene scanning. */
+export interface PayloadSanitizerPort {
+  readonly id: string;
+  scanPayloadMap(filesMap: Readonly<Record<string, string>>): PayloadScanResult;
+}
+
+/** GoF Strategy / Port for asynchronous SPI-backed DLP sanitization pipelines. */
+export interface AsyncPayloadSanitizerPort {
+  readonly id: string;
+  scanPayloadMapAsync(filesMap: Readonly<Record<string, string>>): Promise<PayloadScanResult>;
+}
+
+export interface MessagingWebhookVerifyInput {
+  readonly rawBody: string;
+  readonly signatureHeader: string | null | undefined;
+  readonly timestampHeader?: string | null | undefined;
+  readonly secret?: string | undefined;
+  readonly headers?: Readonly<Record<string, string>> | undefined;
+  readonly secretRef?: string | null | undefined;
+  readonly maxSkewSeconds?: number | undefined;
+  readonly nowEpochSeconds?: number | undefined;
+}
+
+export interface MessagingWebhookVerifyResult {
+  readonly valid: boolean;
+  readonly reason?: string | null | undefined;
+  readonly provider?: string | undefined;
+  readonly verifiedAt?: string | null | undefined;
+  readonly keyId?: string | null | undefined;
+}
+
+/** GoF Strategy / Port for verifying inbound messaging webhook signatures. */
+export interface MessagingWebhookVerifierStrategy {
+  readonly name: string;
+  verify(input: MessagingWebhookVerifyInput): Promise<MessagingWebhookVerifyResult>;
 }
 
 export interface ValidationResult {

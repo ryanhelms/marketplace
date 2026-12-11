@@ -176,7 +176,7 @@ function buildToolDefinitions(runtime: NorthstarRuntimeFacade, defaultCwd: strin
     {
       name: 'northstar_status',
       description:
-        'Inspect Northstar readiness for a repository: detected GitHub repo, canonical refs/heads/northstar-roadmap storage, Wiki projection status, Discussions availability, installed CLIs (gh, claude, codex, agent-bus), and current North Star scorecard.',
+        'Inspect Northstar readiness for a repository: detected GitHub repo, canonical refs/heads/northstar-roadmap storage, Wiki projection status, Discussions availability, harnesses/messaging/invocation via Harness SPI (with CLI fallback), and current North Star scorecard.',
       inputSchema: {
         type: 'object',
         additionalProperties: false,
@@ -186,8 +186,8 @@ function buildToolDefinitions(runtime: NorthstarRuntimeFacade, defaultCwd: strin
           wiki: { type: 'string', enum: WIKI_PROJECTION_MODES, description: 'Wiki projection probe mode ("auto" or "off").' },
         },
       },
-      handler: (a) =>
-        runtime.status({
+      handler: async (a) =>
+        runtime.statusAsync({
           repoPath: typeof a.repo_path === 'string' ? path.resolve(a.repo_path) : defaultCwd,
           repo: typeof a.repo === 'string' ? a.repo : null,
           wikiMode: (a.wiki as WikiProjectionMode | undefined) ?? 'auto',
@@ -273,7 +273,7 @@ function buildToolDefinitions(runtime: NorthstarRuntimeFacade, defaultCwd: strin
     {
       name: 'northstar_validate',
       description:
-        'Run the Chain of Responsibility validation pipeline: schema compliance, lowercase rm-NNN IDs, referential integrity, acyclic DAG check, critical path computation, and public secret/path hygiene.',
+        'Run the Chain of Responsibility validation pipeline: schema compliance, lowercase rm-NNN IDs, referential integrity, acyclic DAG check, critical path computation, and dlp-sanitizer@0.1 SPI / built-in hygiene scan.',
       inputSchema: {
         type: 'object',
         additionalProperties: false,
@@ -285,9 +285,9 @@ function buildToolDefinitions(runtime: NorthstarRuntimeFacade, defaultCwd: strin
           registry_path: { type: 'string' },
         },
       },
-      handler: (a) => {
+      handler: async (a) => {
         const reg = loadRegistryInput(a, runtime, defaultCwd);
-        return runtime.core.validate(reg);
+        return runtime.validateWithDlp(reg);
       },
     },
     {
@@ -479,7 +479,7 @@ function buildToolDefinitions(runtime: NorthstarRuntimeFacade, defaultCwd: strin
     {
       name: 'northstar_webhook_route',
       description:
-        'Process an incoming GitHub Webhook event through the EIP Content-Based Webhook Router (HMAC check, delivery deduplication, anti-loop filter, and multi-target Recipient List dispatch plan to agents, agent-bus, or fast-path GitHub sync).',
+        'Process an incoming GitHub Webhook event through the EIP Content-Based Webhook Router (HMAC check, delivery deduplication, anti-loop filter, and multi-target Recipient List dispatch plan to agents, agent-messaging@1 rooms, or fast-path GitHub sync).',
       inputSchema: {
         type: 'object',
         additionalProperties: false,

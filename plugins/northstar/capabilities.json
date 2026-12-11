@@ -1,0 +1,63 @@
+{
+  "spiVersion": "0.2",
+  "plugin": "northstar",
+  "version": "0.4.0",
+  "provides": [
+    {
+      "contract": "context-provider@1",
+      "contractVersion": "1.0.0",
+      "id": "northstar",
+      "priority": 60,
+      "stage": "default",
+      "features": ["collect", "budget-aware"],
+      "transports": ["exec"]
+    }
+  ],
+  "consumes": [
+    {
+      "contract": "agent-messaging@1",
+      "contractRange": "^1.0.0",
+      "cardinality": "singleton",
+      "required": false,
+      "requiredFeatures": ["status", "send"],
+      "optionalFeatures": ["rooms", "peers", "webhook-verify"],
+      "fallback": "builtin-webcrypto-and-subprocess-spool"
+    },
+    {
+      "contract": "harness-discovery@1",
+      "contractRange": "^1.0.0",
+      "cardinality": "singleton",
+      "required": false,
+      "requiredFeatures": ["detect"],
+      "optionalFeatures": ["resolve-homes"],
+      "fallback": "builtin-executable-probe"
+    },
+    {
+      "contract": "agent-invocation@0.1",
+      "contractRange": "^0.1.0",
+      "cardinality": "singleton",
+      "required": false,
+      "requiredFeatures": ["list-targets", "invoke-turn"],
+      "optionalFeatures": ["fanout", "list-sessions"],
+      "fallback": "builtin-readonly-cli-fallback"
+    },
+    {
+      "contract": "dlp-sanitizer@0.1",
+      "contractRange": "^0.1.0",
+      "cardinality": "pipeline",
+      "required": false,
+      "requiredFeatures": ["scan-payload", "redact-payload"],
+      "fallback": "builtin-regex-hygiene"
+    }
+  ],
+  "subscribes": [
+    {
+      "contract": "agent-messaging@1",
+      "events": ["message.received"]
+    },
+    {
+      "contract": "harness-discovery@1",
+      "events": ["instruction.changed"]
+    }
+  ]
+}
