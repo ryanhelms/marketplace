@@ -49,218 +49,98 @@ export interface SpiContractDef<
   readonly events: TEvents;
 }
 
-// --- Built-In Core Standard Contract Types ---
+// Built-in core standard contract types are auto-generated from `catalog/src/contracts.mts`
+// into `lib/generated-contracts.mts` to guarantee zero schema-to-type drift!
+import type {
+  AgentMessage,
+  AgentMessagingAckParams,
+  AgentMessagingAckResult,
+  AgentMessagingPeer,
+  AgentMessagingPeerStatus,
+  AgentMessagingPeersParams,
+  AgentMessagingPeersResult,
+  AgentMessagingRoom,
+  AgentMessagingRoomsParams,
+  AgentMessagingRoomsResult,
+  AgentMessagingV1,
+  AgentMessagingV1ErrorCode,
+  AgentMessagingWebhookVerifyParams,
+  AgentMessagingWebhookVerifyResult,
+  ContextItem,
+  ContextProviderV1,
+  ContextProviderV1ErrorCode,
+  GeneratedSpiContractRegistry,
+  HarnessCatalogV1,
+  HarnessCatalogV1ErrorCode,
+  HarnessDefinition,
+  HarnessDiscoveryV1,
+  HarnessDiscoveryV1ErrorCode,
+  HarnessInfo,
+  PolicyDecision,
+  PolicyGuardV1,
+  PolicyGuardV1ErrorCode,
+  PolicyVerdict,
+  VoiceAuditMetrics,
+  VoiceAuditResult,
+  VoiceAuditSeverity,
+  VoiceAuditViolation,
+  VoiceDirectivesResult,
+  VoiceJargonPolicy,
+  VoicePace,
+  VoiceProfileSpec,
+  VoiceProfileV01,
+  VoiceProfileV01ErrorCode,
+  VoiceTextMetrics,
+  VoiceTransformResult,
+} from './generated-contracts.mts';
 
-export interface HarnessInfo {
-  readonly id?: string;
-  readonly configDir?: string;
-  readonly adapter?: string;
-  readonly rulebookAdapter?: string | null;
-  readonly binaryVersion?: string | null;
-  readonly version?: string | null;
-  readonly detected?: boolean;
-  readonly [key: string]: unknown;
-}
-
-export interface HarnessDiscoveryV1
-  extends SpiContractDef<
-    'harness-discovery@1',
-    'singleton',
-    {
-      detect: SpiOperationDef<
-        { scope?: 'global' | 'project'; repoRoot?: string | null },
-        { detectedIds: string[]; harnesses: Record<string, HarnessInfo>; updatedAt: string | null }
-      >;
-      'resolve-homes': SpiOperationDef<Record<string, never>, { homes: Record<string, string>; updatedAt?: string | null }>;
-      'get-harness': SpiOperationDef<{ id: string }, { harness: HarnessInfo | null }>;
-      scan: SpiOperationDef<
-        { scope?: 'global' | 'project'; repoRoot?: string | null },
-        { detectedIds: string[]; updatedAt?: string }
-      >;
-    },
-    {
-      'instruction.changed': { scope: string; harness: string | null; file: string | null; workspace?: string | null };
-      'policy.changed': { scope: string; harness: string | null; file: string | null; workspace?: string | null };
-      'harness.installed': { harness: string };
-      'harness.removed': { harness: string };
-      'catalog.updated': { catalogVersion?: string };
-    }
-  > {}
-
-export type PolicyDecision = 'allow' | 'ask' | 'deny';
-
-export interface PolicyVerdict {
-  readonly decision: PolicyDecision;
-  readonly reason?: string | null;
-  readonly justification?: string | null;
-  readonly ruleId?: string | null;
-  readonly provider?: string | null;
-  readonly failClosed?: boolean;
-}
-
-export interface PolicyGuardV1
-  extends SpiContractDef<
-    'policy-guard@1',
-    'pipeline',
-    {
-      'evaluate-command': SpiOperationDef<
-        { command: string; cwd?: string | null; harness?: string | null; env?: Record<string, string> },
-        PolicyVerdict
-      >;
-      'evaluate-network': SpiOperationDef<{ url: string; method?: string; harness?: string | null }, PolicyVerdict>;
-      'evaluate-file-write': SpiOperationDef<{ path: string; harness?: string | null }, PolicyVerdict>;
-    },
-    {
-      'verdict.denied': { ruleId?: string | null; reason?: string | null };
-      'verdict.escalated': { ruleId?: string | null; reason?: string | null };
-    }
-  > {}
-
-export interface HarnessCatalogV1
-  extends SpiContractDef<
-    'harness-catalog@1',
-    'collection',
-    {
-      'list-definitions': SpiOperationDef<Record<string, never>, { definitions: Array<Record<string, unknown>> }>;
-    },
-    Record<string, Record<string, unknown>>
-  > {}
-
-export interface ContextProviderV1
-  extends SpiContractDef<
-    'context-provider@1',
-    'collection',
-    {
-      collect: SpiOperationDef<
-        { repoRoot?: string | null; harness?: string | null; maxTokens?: number },
-        { items: Array<{ id: string; priority?: number; tokens?: number; markdown: string }> }
-      >;
-    },
-    Record<string, Record<string, unknown>>
-  > {}
-
-export interface AgentMessagingV1
-  extends SpiContractDef<
-    'agent-messaging@1',
-    'singleton',
-    {
-      send: SpiOperationDef<
-        { to: string; body: string; room?: string | null; correlationId?: string | null },
-        { delivered: boolean; messageId?: string | null }
-      >;
-      inbox: SpiOperationDef<{ limit?: number }, { messages: Array<Record<string, unknown>> }>;
-      status: SpiOperationDef<Record<string, never>, { connected: boolean; identity?: string | null; transport?: string }>;
-    },
-    {
-      'message.received': { id: string; from: string; room?: string; body?: string };
-    }
-  > {}
-
-export interface VoiceProfileSpec {
-  readonly profileId: string;
-  readonly name: string;
-  readonly standard: string;
-  readonly version?: string;
-  readonly tone: string;
-  readonly pace: 'brisk' | 'measured' | 'deliberate' | 'relaxed' | (string & {});
-  readonly readingGradeTarget: number;
-  readonly maxSentenceWords: number;
-  readonly activeVoiceRequired: boolean;
-  readonly jargonPolicy: 'ban-unless-defined' | 'controlled-dictionary' | 'plain-everyday' | 'domain-precise' | (string & {});
-  readonly formattingRules: string[];
-  readonly principles: string[];
-}
-
-export interface VoiceDirectivesResult {
-  readonly profileId: string;
-  readonly standard: string;
-  readonly systemPrompt: string;
-  readonly doRules: string[];
-  readonly dontRules: string[];
-  readonly checklist: string[];
-}
-
-export interface VoiceTextMetrics {
-  readonly wordCountBefore: number;
-  readonly wordCountAfter: number;
-  readonly sentenceCountBefore: number;
-  readonly sentenceCountAfter: number;
-  readonly avgSentenceWordsBefore: number;
-  readonly avgSentenceWordsAfter: number;
-  readonly estimatedGradeBefore: number;
-  readonly estimatedGradeAfter: number;
-  readonly readingTimeSecAfter: number;
-}
-
-export interface VoiceTransformResult {
-  readonly profileId: string;
-  readonly standard: string;
-  readonly originalText: string;
-  readonly transformedText: string;
-  readonly appliedRules: string[];
-  readonly metrics: VoiceTextMetrics;
-}
-
-export interface VoiceAuditViolation {
-  readonly ruleId: string;
-  readonly severity: 'info' | 'warn' | 'error';
-  readonly message: string;
-  readonly excerpt?: string;
-  readonly suggestion?: string;
-}
-
-export interface VoiceAuditMetrics {
-  readonly wordCount: number;
-  readonly sentenceCount: number;
-  readonly avgSentenceWords: number;
-  readonly maxSentenceWordsFound: number;
-  readonly estimatedGrade: number;
-}
-
-export interface VoiceAuditResult {
-  readonly profileId: string;
-  readonly standard: string;
-  readonly score: number;
-  readonly passed: boolean;
-  readonly violations: VoiceAuditViolation[];
-  readonly metrics: VoiceAuditMetrics;
-}
-
-export interface VoiceProfileV01
-  extends SpiContractDef<
-    'voice-profile@0.1',
-    'singleton',
-    {
-      'get-profile': SpiOperationDef<Record<string, never>, VoiceProfileSpec>;
-      'render-directives': SpiOperationDef<
-        { audience?: string; channel?: string; task?: string; intensity?: number },
-        VoiceDirectivesResult
-      >;
-      'transform-text': SpiOperationDef<
-        { text: string; audience?: string; contentType?: string },
-        VoiceTransformResult
-      >;
-      'audit-text': SpiOperationDef<
-        { text: string; contentType?: string },
-        VoiceAuditResult
-      >;
-    },
-    {
-      'profile.updated': { profileId: string; standard: string };
-    }
-  > {}
+export type {
+  AgentMessage,
+  AgentMessagingAckParams,
+  AgentMessagingAckResult,
+  AgentMessagingPeer,
+  AgentMessagingPeerStatus,
+  AgentMessagingPeersParams,
+  AgentMessagingPeersResult,
+  AgentMessagingRoom,
+  AgentMessagingRoomsParams,
+  AgentMessagingRoomsResult,
+  AgentMessagingV1,
+  AgentMessagingV1ErrorCode,
+  AgentMessagingWebhookVerifyParams,
+  AgentMessagingWebhookVerifyResult,
+  ContextItem,
+  ContextProviderV1,
+  ContextProviderV1ErrorCode,
+  GeneratedSpiContractRegistry,
+  HarnessCatalogV1,
+  HarnessCatalogV1ErrorCode,
+  HarnessDefinition,
+  HarnessDiscoveryV1,
+  HarnessDiscoveryV1ErrorCode,
+  HarnessInfo,
+  PolicyDecision,
+  PolicyGuardV1,
+  PolicyGuardV1ErrorCode,
+  PolicyVerdict,
+  VoiceAuditMetrics,
+  VoiceAuditResult,
+  VoiceAuditSeverity,
+  VoiceAuditViolation,
+  VoiceDirectivesResult,
+  VoiceJargonPolicy,
+  VoicePace,
+  VoiceProfileSpec,
+  VoiceProfileV01,
+  VoiceProfileV01ErrorCode,
+  VoiceTextMetrics,
+  VoiceTransformResult,
+};
 
 // Open Declaration-Mergeable Contract Registry!
 // Third-party plugins can augment this interface via `declare module 'harness-spi/types'` to get
 // 100% compile-time typed operations, params, results, and events on HarnessSpiClient & SpiContainer.
-export interface SpiContractRegistry {
-  'harness-discovery@1': HarnessDiscoveryV1;
-  'policy-guard@1': PolicyGuardV1;
-  'harness-catalog@1': HarnessCatalogV1;
-  'context-provider@1': ContextProviderV1;
-  'agent-messaging@1': AgentMessagingV1;
-  'voice-profile@0.1': VoiceProfileV01;
-}
+export interface SpiContractRegistry extends GeneratedSpiContractRegistry {}
 
 export type ContractRegistryMap<T = SpiContractRegistry> = {
   [K in keyof T]: SpiContractDef;
@@ -665,12 +545,88 @@ export interface PipelineInvocationResult<TResult = unknown> {
   readonly error?: SpiError;
 }
 
+export type JsonSchemaPrimitiveType = 'string' | 'number' | 'integer' | 'boolean' | 'null' | 'object' | 'array';
+export type EnumKind = 'closed' | 'open';
+export type ContractModelKind = 'struct' | 'closed-enum' | 'open-enum' | 'tagged-union' | 'alias';
+
+export interface ContractJsonSchema {
+  readonly $ref?: string;
+  readonly $defs?: Record<string, ContractJsonSchema>;
+  readonly title?: string;
+  readonly description?: string;
+  readonly type?: JsonSchemaPrimitiveType | readonly JsonSchemaPrimitiveType[];
+  readonly enum?: readonly (string | number | boolean | null)[];
+  readonly const?: string | number | boolean | null;
+  readonly default?: unknown;
+  readonly properties?: Record<string, ContractJsonSchema>;
+  readonly required?: readonly string[];
+  readonly items?: ContractJsonSchema;
+  readonly additionalProperties?: boolean | ContractJsonSchema;
+  readonly oneOf?: readonly ContractJsonSchema[];
+  readonly anyOf?: readonly ContractJsonSchema[];
+  readonly discriminator?: { readonly propertyName: string; readonly mapping?: Record<string, string> };
+  readonly format?: string;
+  readonly pattern?: string;
+  readonly minimum?: number;
+  readonly maximum?: number;
+  readonly minLength?: number;
+  readonly maxLength?: number;
+  readonly deprecated?: boolean;
+  readonly 'x-enumKind'?: EnumKind;
+  readonly 'x-enum-kind'?: EnumKind;
+  readonly 'x-open-enum'?: boolean;
+  readonly 'x-deprecation-message'?: string;
+  readonly [key: string]: unknown;
+}
+
+export interface ContractModelDef extends ContractJsonSchema {
+  readonly kind?: ContractModelKind;
+  readonly enumKind?: EnumKind;
+}
+
+export interface ContractEventSpec {
+  readonly type: string;
+  readonly summary?: string;
+  readonly payload?: ContractJsonSchema;
+  readonly deprecated?: boolean;
+}
+
+export interface ContractErrorSpec {
+  readonly code: string;
+  readonly summary?: string;
+  readonly retryable?: boolean;
+  readonly detailSchema?: ContractJsonSchema;
+}
+
+export interface StateProjectionOperationMapping {
+  readonly source?: 'registryFile' | 'workspacesDir' | 'harnessesDir' | 'static' | (string & {});
+  readonly strategy?: 'merge-workspace' | 'project-map' | 'lookup-by-id' | 'direct' | (string & {});
+  readonly keyParam?: string;
+  readonly scopeParam?: string;
+  readonly scopeValue?: string;
+  readonly rootKey?: string;
+  readonly mapField?: string;
+  readonly extractField?: string;
+  readonly resultField?: string;
+  readonly mergeFields?: readonly string[];
+  readonly expandTilde?: boolean;
+}
+
+export interface ContractStateProjection {
+  readonly description?: string;
+  readonly fields?: Record<string, string>;
+  readonly operations?: Record<string, StateProjectionOperationMapping>;
+}
+
 export interface ContractOperationSpec {
   readonly required?: boolean;
   readonly feature?: string;
   readonly summary?: string;
-  readonly inputSchema?: Record<string, unknown>;
-  readonly outputSchema?: Record<string, unknown>;
+  readonly deprecated?: boolean;
+  readonly deprecationMessage?: string;
+  readonly errors?: readonly string[];
+  readonly inputSchema?: ContractJsonSchema;
+  readonly outputSchema?: ContractJsonSchema;
 }
 
 export interface ContractSpecification {
@@ -694,9 +650,12 @@ export interface ContractSpecification {
     readonly required?: readonly string[];
     readonly optional?: readonly string[];
   };
+  readonly models?: Record<string, ContractModelDef>;
+  readonly $defs?: Record<string, ContractModelDef>;
+  readonly errors?: readonly ContractErrorSpec[];
   readonly operations: Record<string, ContractOperationSpec>;
-  readonly stateProjection?: Record<string, unknown>;
-  readonly events?: ReadonlyArray<{ readonly type: string; readonly summary?: string }>;
+  readonly stateProjection?: ContractStateProjection;
+  readonly events?: readonly ContractEventSpec[];
   readonly aiHints?: Record<string, unknown>;
   readonly [key: string]: unknown;
 }
@@ -708,15 +667,47 @@ export interface TckAssertion {
   readonly enum?: readonly unknown[];
 }
 
+export interface TckFixture {
+  readonly id: string;
+  readonly title?: string;
+  readonly op: string;
+  readonly whenFeature?: string;
+  readonly params: Record<string, unknown>;
+  readonly expectOk?: boolean;
+  readonly result?: unknown;
+  readonly error?: SpiError;
+  readonly tags?: readonly string[];
+}
+
+export interface TckNegativeCheckSpec {
+  readonly id: string;
+  readonly title: string;
+  readonly op: string;
+  readonly whenFeature?: string;
+  readonly optional?: boolean;
+  readonly params?: Record<string, unknown>;
+  readonly expectErrorCode: SpiErrorCode | (string & {});
+}
+
+export interface TckCompositionCheckSpec {
+  readonly id: string;
+  readonly title: string;
+  readonly kind: 'pipeline-fail-fast-deny' | 'pipeline-fail-closed' | 'collection-isolation' | (string & {});
+  readonly op: string;
+  readonly params?: Record<string, unknown>;
+}
+
 export interface TckCheckSpec {
   readonly id: string;
   readonly title: string;
   readonly op: string;
   readonly whenFeature?: string;
+  readonly optional?: boolean;
   readonly params?: Record<string, unknown>;
   readonly expectOk: boolean;
-  readonly expectErrorCode?: SpiErrorCode;
+  readonly expectErrorCode?: SpiErrorCode | (string & {});
   readonly assertions?: readonly TckAssertion[];
+  readonly validateOutputSchema?: boolean;
   readonly repeat?: number;
   readonly maxDurationMs?: number;
 }
@@ -727,6 +718,10 @@ export interface TckSuite {
   readonly version?: string;
   readonly summary: string;
   readonly requiredFeatures?: readonly string[];
+  readonly validateOutputSchema?: boolean;
+  readonly fixtures?: readonly TckFixture[];
+  readonly negative?: readonly TckNegativeCheckSpec[];
+  readonly compositionChecks?: readonly TckCompositionCheckSpec[];
   readonly checks: readonly TckCheckSpec[];
 }
 
