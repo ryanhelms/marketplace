@@ -1,0 +1,23 @@
+{
+  "name": "crew",
+  "version": "0.1.0",
+  "description": "Context-driven multi-harness Role Skills engine for Google Antigravity, Claude Code, and OpenAI Codex with dynamic GoF/EIP routing, centralized rulebook-hub compilation, prompt hooks, and guarded Claude Opus designer delegation.",
+  "author": {
+    "name": "ryanhelms",
+    "url": "https://github.com/ryanhelms/crew"
+  },
+  "repository": "https://github.com/ryanhelms/crew",
+  "license": "MIT",
+  "skills": "./skills/",
+  "mcpServers": "./.mcp.json",
+  "interface": {
+    "displayName": "Crew",
+    "shortDescription": "Context-driven Role Skills engine with hub rule compilation & Opus design",
+    "developerName": "ryanhelms",
+    "defaultPrompt": [
+      "Route this task to the right Crew roles and compile applicable hub rules",
+      "Plan a new feature with GoF, EIP, strict TypeScript, and OKF 0.2 docs parity",
+      "Delegate UI design to Claude Opus using Mobbin, frontend-design, Hallmark, and @ryanhelms/ui"
+    ]
+  }
+}
