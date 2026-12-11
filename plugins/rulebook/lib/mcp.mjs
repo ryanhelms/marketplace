@@ -37,6 +37,22 @@ import {
   unsubscribeFromHub,
 } from './hub.mjs';
 import { auditGlobalRepo, auditRepo } from './auditor.mjs';
+import {
+  absorbHarnessChanges,
+  adoptScope,
+  listBackupSnapshots,
+  restoreBackupSnapshot,
+} from './adopt.mjs';
+import { bootstrapRulebook } from './bootstrap.mjs';
+import {
+  evaluateCommandAgainstPolicies,
+  evaluateNetworkAgainstPolicies,
+  loadCanonicalPolicies,
+  loadEffectivePolicies,
+  parseStarlarkPolicy,
+  removePolicy,
+  upsertPolicy,
+} from './policy.mjs';
 import { migrateRepo } from './migrator.mjs';
 import {
   MATRIX_TOPICS,
@@ -982,6 +998,183 @@ function buildToolDefinitions(defaultCwd = process.cwd(), env = process.env) {
           env,
         }),
     },
+
+    // --- Idempotent Bootstrap, Multi-Harness Adoption, Auto-Absorb & Executable Policies ---
+    {
+      name: 'rules_bootstrap',
+      description:
+        'Idempotently initialize and synchronize global (~/.config/rulebook/) and/or project (.rules/) scopes using any Harness SPI harness-discovery@1 provider (or built-in fallback), backing up & consolidating unmanaged native harness files and policies and registering contract-scoped subscriptions and policy-guard@1.',
+      inputSchema: {
+        type: 'object',
+        additionalProperties: false,
+        properties: {
+          scope: { type: 'string', enum: ['both', 'global', 'project'], description: 'Default "both".' },
+          repo_path: repoPathProp,
+          auto: { type: 'boolean', description: 'Apply autoInit safety guardrails (skip non-git, /tmp, .rulebookignore, excludePaths).' },
+          embed_sync: { type: 'boolean', description: 'Embed standalone .rules/sync.mjs (default true).' },
+          dry_run: { type: 'boolean' },
+        },
+      },
+      handler: (a) =>
+        bootstrapRulebook({
+          scope: a.scope ?? 'both',
+          repoRoot: a.scope === 'global' ? null : resolveTargetRepo(a, defaultCwd),
+          auto: Boolean(a.auto),
+          embedSync: a.embed_sync ?? true,
+          dryRun: Boolean(a.dry_run),
+          env,
+        }),
+    },
+    {
+      name: 'rules_adopt',
+      description:
+        'Idempotently discover, backup, deduplicate, and consolidate all legitimate unmanaged harness instructions, modular rules, and .codex/rules/*.rules policies across global or project scope into canonical Rulebook storage.',
+      inputSchema: {
+        type: 'object',
+        additionalProperties: false,
+        properties: {
+          scope: scopeProp,
+          repo_path: repoPathProp,
+          harnesses: { type: 'array', items: { type: 'string', enum: VALID_HARNESSES } },
+          embed_sync: { type: 'boolean' },
+          dry_run: { type: 'boolean', description: 'Preview adoption plan without mutating files (default true).' },
+        },
+      },
+      handler: (a) =>
+        adoptScope({
+          scope: a.scope ?? 'project',
+          repoRoot: (a.scope ?? 'project') === 'global' ? null : resolveTargetRepo(a, defaultCwd),
+          harnesses: a.harnesses ?? null,
+          embedSync: a.embed_sync ?? true,
+          dryRun: a.dry_run ?? true,
+          env,
+        }),
+    },
+    {
+      name: 'rules_absorb',
+      description:
+        'Idempotently absorb direct edits or newly created native harness instruction/rule/policy files back into canonical Rulebook storage, re-project across all active harnesses, and return a user notification summary (refusing tampered locked: true hub rules).',
+      inputSchema: {
+        type: 'object',
+        additionalProperties: false,
+        properties: {
+          scope: scopeProp,
+          repo_path: repoPathProp,
+          target_files: { type: 'array', items: { type: 'string' }, description: 'Optional explicit native file paths to absorb.' },
+          dry_run: { type: 'boolean' },
+        },
+      },
+      handler: (a) =>
+        absorbHarnessChanges({
+          scope: a.scope ?? 'project',
+          repoRoot: (a.scope ?? 'project') === 'global' ? null : resolveTargetRepo(a, defaultCwd),
+          targetFiles: a.target_files ?? null,
+          dryRun: Boolean(a.dry_run),
+          env,
+        }),
+    },
+    {
+      name: 'rules_restore',
+      description:
+        'List timestamped pre-adoption/pre-absorption backup snapshots or restore a specific snapshot back to its original native harness paths.',
+      inputSchema: {
+        type: 'object',
+        additionalProperties: false,
+        properties: {
+          scope: scopeProp,
+          repo_path: repoPathProp,
+          backup_id: { type: 'string', description: 'Backup snapshot ID to restore (omit to list available backups).' },
+        },
+      },
+      handler: (a) => {
+        const scope = a.scope ?? 'project';
+        const repoRoot = scope === 'global' ? null : resolveTargetRepo(a, defaultCwd);
+        if (!a.backup_id) {
+          return { ok: true, scope, backups: listBackupSnapshots({ scope, repoRoot, env }) };
+        }
+        return restoreBackupSnapshot(a.backup_id, { scope, repoRoot, env });
+      },
+    },
+    {
+      name: 'policy_manage',
+      description:
+        'Manage canonical executable security policies (.rules/policies/*.json & ~/.config/rulebook/policies/*.json): list, upsert, remove, import Starlark .rules, or evaluate a shell command/URL against effective policies.',
+      inputSchema: {
+        type: 'object',
+        additionalProperties: false,
+        properties: {
+          action: { type: 'string', enum: ['list', 'upsert', 'remove', 'check', 'import'], description: 'Default "list".' },
+          scope: scopeProp,
+          repo_path: repoPathProp,
+          id: { type: 'string' },
+          description: { type: 'string' },
+          locked: { type: 'boolean' },
+          harnesses: { type: 'array', items: { type: 'string', enum: VALID_HARNESSES } },
+          rules: { type: 'array', description: 'Array of canonical policy rules (command | network | host_executable).' },
+          command: { type: 'string', description: 'Shell command to evaluate when action is "check".' },
+          url: { type: 'string', description: 'URL or host to evaluate when action is "check".' },
+          starlark: { type: 'string', description: 'Raw Codex Starlark .rules content when action is "import".' },
+          sync: { type: 'boolean', description: 'Immediately compile projections after upsert/remove/import (default true).' },
+        },
+      },
+      handler: (a) => {
+        const scope = a.scope ?? 'project';
+        const repoRoot = scope === 'global' ? null : resolveTargetRepo(a, defaultCwd);
+        const action = a.action ?? 'list';
+        if (action === 'list') {
+          return loadCanonicalPolicies({ scope, repoRoot, env });
+        }
+        if (action === 'check') {
+          const loaded = loadEffectivePolicies({ repoRoot, env });
+          if (a.url) return { ok: true, kind: 'network', ...evaluateNetworkAgainstPolicies(a.url, loaded.policies) };
+          if (!a.command) throw new Error('Argument "command" or "url" is required when action is "check"');
+          return { ok: true, kind: 'command', ...evaluateCommandAgainstPolicies(a.command, loaded.policies) };
+        }
+        if (action === 'remove') {
+          if (!a.id) throw new Error('Argument "id" is required when action is "remove"');
+          const res = removePolicy(a.id, { scope, repoRoot, env });
+          if (res.ok && (a.sync ?? true)) {
+            res.sync = scope === 'global' ? syncGlobal({ env }) : applySync(repoRoot);
+          }
+          return res;
+        }
+        if (action === 'import') {
+          if (!a.id || !a.starlark) throw new Error('Arguments "id" and "starlark" are required when action is "import"');
+          const parsed = parseStarlarkPolicy(a.starlark, `${a.id}.rules`);
+          if (!parsed.ok || parsed.rules.length === 0) {
+            return { ok: false, errors: parsed.errors.length > 0 ? parsed.errors : ['No valid Starlark rules found'] };
+          }
+          const res = upsertPolicy({
+            scope,
+            repoRoot,
+            id: a.id,
+            description: a.description || `Imported Starlark policy ${a.id}`,
+            locked: Boolean(a.locked),
+            harnesses: a.harnesses,
+            rules: parsed.rules,
+            env,
+          });
+          if (res.ok && (a.sync ?? true)) {
+            res.sync = scope === 'global' ? syncGlobal({ env }) : applySync(repoRoot);
+          }
+          return res;
+        }
+        const res = upsertPolicy({
+          scope,
+          repoRoot,
+          id: a.id,
+          description: a.description || '',
+          locked: Boolean(a.locked),
+          harnesses: a.harnesses,
+          rules: a.rules || [],
+          env,
+        });
+        if (res.ok && (a.sync ?? true)) {
+          res.sync = scope === 'global' ? syncGlobal({ env }) : applySync(repoRoot);
+        }
+        return res;
+      },
+    },
   ];
 }
 
@@ -1079,6 +1272,19 @@ export async function serveMcp(
   output = process.stdout,
   { defaultCwd = process.cwd(), env = process.env } = {},
 ) {
+  if (env.RULEBOOK_NO_AUTO_BOOTSTRAP !== '1') {
+    try {
+      const repoCandidate = resolveRepoRoot(defaultCwd);
+      bootstrapRulebook({
+        scope: 'both',
+        repoRoot: repoCandidate,
+        auto: true,
+        env,
+      });
+    } catch {
+      // Never block MCP startup on background bootstrap errors
+    }
+  }
   const write = (msg) => output.write(`${JSON.stringify(msg)}\n`);
   let buffer = Buffer.alloc(0);
 

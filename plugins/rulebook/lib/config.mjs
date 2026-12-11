@@ -11,6 +11,9 @@ export const LOCAL_CONFIG_FILE_NAME = 'local.json';
 export const MANIFEST_FILE_NAME = '.manifest.json';
 export const HUB_LOCK_FILE_NAME = 'hub-lock.json';
 export const HUB_SUBDIR_NAME = 'hub';
+export const POLICIES_SUBDIR_NAME = 'policies';
+export const BACKUPS_SUBDIR_NAME = '.backups';
+export const LAST_NOTICE_FILE_NAME = '.last-notice.json';
 export const CONFIG_VERSION = 3;
 export const HUB_LOCK_VERSION = 2;
 
@@ -43,10 +46,20 @@ export const DEFAULT_CONFIG = Object.freeze({
   hubs: [],
 });
 
+export const DEFAULT_AUTO_INIT = Object.freeze({
+  enabled: true,
+  global: true,
+  project: true,
+  autoAbsorb: true,
+  excludePaths: [],
+  allowedOrgs: [],
+});
+
 export const DEFAULT_GLOBAL_CONFIG = Object.freeze({
   version: CONFIG_VERSION,
   initialized: false,
   defaultHarnesses: ['claude', 'codex', 'antigravity'],
+  autoInit: DEFAULT_AUTO_INIT,
   global: {
     installed: false,
     harnesses: ['claude', 'codex', 'antigravity'],
@@ -152,6 +165,18 @@ export function hubLockPath(repoRoot) {
   return path.join(rulesDir(repoRoot), HUB_LOCK_FILE_NAME);
 }
 
+export function policiesDir(repoRoot) {
+  return path.join(rulesDir(repoRoot), POLICIES_SUBDIR_NAME);
+}
+
+export function backupsDir(repoRoot) {
+  return path.join(rulesDir(repoRoot), BACKUPS_SUBDIR_NAME);
+}
+
+export function lastNoticePath(repoRoot) {
+  return path.join(rulesDir(repoRoot), LAST_NOTICE_FILE_NAME);
+}
+
 export function isInitialized(repoRoot) {
   return fs.existsSync(configPath(repoRoot));
 }
@@ -183,14 +208,96 @@ export function globalCacheDir(env = process.env) {
   return path.join(resolveGlobalHome(env), 'cache');
 }
 
+export function globalPoliciesDir(env = process.env) {
+  return path.join(resolveGlobalHome(env), POLICIES_SUBDIR_NAME);
+}
+
+export function globalBackupsDir(env = process.env) {
+  return path.join(resolveGlobalHome(env), 'backups');
+}
+
+export function globalLastNoticePath(env = process.env) {
+  return path.join(resolveGlobalHome(env), 'last-notice.json');
+}
+
 export function resolveHarnessHomes(env = process.env) {
-  const home = os.homedir();
+  const home = path.resolve(env.HOME || env.USERPROFILE || os.homedir());
+  let spiHarnesses = null;
+  const expandTildeLocal = (v) => {
+    if (typeof v !== 'string') return v;
+    if (v === '~') return home;
+    if (v.startsWith('~/') || v.startsWith('~\\')) return path.join(home, v.slice(2));
+    return v;
+  };
+  try {
+    const bindEnv = env.HARNESS_SPI_BIND_HARNESS_DISCOVERY_V1
+      ? String(env.HARNESS_SPI_BIND_HARNESS_DISCOVERY_V1).trim()
+      : null;
+    if (bindEnv !== 'builtin' && bindEnv !== 'disabled') {
+      const spiHome = env.HARNESS_SPI_HOME
+        ? path.resolve(env.HARNESS_SPI_HOME)
+        : env.XDG_CONFIG_HOME
+          ? path.join(path.resolve(env.XDG_CONFIG_HOME), 'harness-spi')
+          : path.join(home, '.config', 'harness-spi');
+      const userBindingsFile = path.join(spiHome, 'bindings.json');
+      const userBindings = fs.existsSync(userBindingsFile)
+        ? JSON.parse(fs.readFileSync(userBindingsFile, 'utf8'))
+        : null;
+      const userPin = userBindings?.contracts?.['harness-discovery@1']?.provider || null;
+      const disabled = new Set(userBindings?.contracts?.['harness-discovery@1']?.disabled || []);
+      const provDir = path.join(spiHome, 'contracts', 'harness-discovery@1', 'providers');
+      if (userPin !== 'builtin' && userPin !== 'disabled' && fs.existsSync(provDir)) {
+        const candidates = [];
+        for (const ent of fs.readdirSync(provDir, { withFileTypes: true })) {
+          if (!ent.isFile() || !ent.name.endsWith('.json')) continue;
+          const desc = JSON.parse(fs.readFileSync(path.join(provDir, ent.name), 'utf8'));
+          if (!desc || desc.enabled === false || !desc.id || desc.contract !== 'harness-discovery@1') continue;
+          if (disabled.has(desc.id)) continue;
+          candidates.push(desc);
+        }
+        candidates.sort((a, b) => Number(b.priority ?? 100) - Number(a.priority ?? 100) || a.id.localeCompare(b.id));
+        const chosen =
+          (bindEnv ? candidates.find((c) => c.id === bindEnv) : null) ||
+          (userPin ? candidates.find((c) => c.id === userPin) : null) ||
+          candidates[0] ||
+          null;
+        if (chosen) {
+          const stateCfg = chosen.transport === 'state' ? chosen.state : chosen.transports?.state;
+          const staticCfg = chosen.transport === 'static' ? chosen.static : chosen.transports?.static;
+          if (stateCfg?.registryFile) {
+            const rf = expandTildeLocal(stateCfg.registryFile);
+            if (fs.existsSync(rf)) {
+              const parsed = JSON.parse(fs.readFileSync(rf, 'utf8'));
+              if (parsed?.harnesses && typeof parsed.harnesses === 'object') spiHarnesses = parsed.harnesses;
+            }
+          }
+          if (!spiHarnesses && staticCfg) {
+            if (staticCfg['resolve-homes']?.homes) {
+              spiHarnesses = Object.fromEntries(
+                Object.entries(staticCfg['resolve-homes'].homes).map(([k, v]) => [k, { configDir: v }]),
+              );
+            } else if (staticCfg.detect?.harnesses) {
+              spiHarnesses = staticCfg.detect.harnesses;
+            }
+          }
+        }
+      }
+    }
+  } catch {
+    // fallback to standard defaults
+  }
+  const fromSpi = (id) => (spiHarnesses?.[id]?.configDir ? path.resolve(expandTildeLocal(spiHarnesses[id].configDir)) : null);
   return {
-    claude: env.CLAUDE_CONFIG_DIR ? path.resolve(env.CLAUDE_CONFIG_DIR) : path.join(home, '.claude'),
-    codex: env.CODEX_HOME ? path.resolve(env.CODEX_HOME) : path.join(home, '.codex'),
+    claude: env.CLAUDE_CONFIG_DIR ? path.resolve(env.CLAUDE_CONFIG_DIR) : fromSpi('claude') || path.join(home, '.claude'),
+    codex: env.CODEX_HOME ? path.resolve(env.CODEX_HOME) : fromSpi('codex') || path.join(home, '.codex'),
     antigravity: env.GEMINI_CONFIG_DIR
       ? path.resolve(env.GEMINI_CONFIG_DIR)
-      : path.join(home, '.gemini', 'config'),
+      : fromSpi('antigravity') || path.join(home, '.gemini', 'config'),
+    cursor: env.CURSOR_CONFIG_DIR ? path.resolve(env.CURSOR_CONFIG_DIR) : fromSpi('cursor') || path.join(home, '.cursor'),
+    copilot: env.COPILOT_CONFIG_DIR ? path.resolve(env.COPILOT_CONFIG_DIR) : fromSpi('copilot') || path.join(home, '.copilot'),
+    windsurf: env.WINDSURF_CONFIG_DIR
+      ? path.resolve(env.WINDSURF_CONFIG_DIR)
+      : fromSpi('windsurf') || path.join(home, '.codeium', 'windsurf'),
   };
 }
 
@@ -331,15 +438,17 @@ export function saveProjectConfig(repoRoot, cfg) {
 
 export function ensureRulesGitignore(repoRoot) {
   const giFile = path.join(rulesDir(repoRoot), '.gitignore');
+  const required = [LOCAL_CONFIG_FILE_NAME, `${BACKUPS_SUBDIR_NAME}/`, LAST_NOTICE_FILE_NAME];
   if (!fs.existsSync(giFile)) {
     fs.mkdirSync(path.dirname(giFile), { recursive: true });
-    fs.writeFileSync(giFile, `${LOCAL_CONFIG_FILE_NAME}\n`, 'utf8');
+    fs.writeFileSync(giFile, `${required.join('\n')}\n`, 'utf8');
     return true;
   }
   const existing = fs.readFileSync(giFile, 'utf8');
   const lines = existing.split(/\r?\n/).map((l) => l.trim());
-  if (!lines.includes(LOCAL_CONFIG_FILE_NAME)) {
-    const next = `${existing.trimEnd()}\n${LOCAL_CONFIG_FILE_NAME}\n`;
+  const missing = required.filter((entry) => !lines.includes(entry));
+  if (missing.length > 0) {
+    const next = `${existing.trimEnd()}\n${missing.join('\n')}\n`;
     fs.writeFileSync(giFile, next, 'utf8');
     return true;
   }
@@ -381,11 +490,26 @@ export function normalizeGlobalConfig(raw = {}) {
   const globalSection = {
     ...DEFAULT_GLOBAL_CONFIG.global,
     ...cleanGlobal,
+    harnesses:
+      cleanGlobal.harnesses === 'auto'
+        ? 'auto'
+        : Array.isArray(cleanGlobal.harnesses)
+          ? cleanGlobal.harnesses.filter((h) => VALID_HARNESSES.includes(h))
+          : [...DEFAULT_GLOBAL_CONFIG.global.harnesses],
     budgets: {
       ...DEFAULT_BUDGETS,
       ...(rawGlobal.budgets && typeof rawGlobal.budgets === 'object' ? rawGlobal.budgets : {}),
     },
     hubs: normalizeHubSubscriptions(rawGlobal.hubs),
+  };
+  const rawAuto = raw.autoInit && typeof raw.autoInit === 'object' ? raw.autoInit : {};
+  const autoInit = {
+    enabled: rawAuto.enabled !== false,
+    global: rawAuto.global !== false,
+    project: rawAuto.project !== false,
+    autoAbsorb: rawAuto.autoAbsorb !== false,
+    excludePaths: Array.isArray(rawAuto.excludePaths) ? rawAuto.excludePaths.map(String) : [],
+    allowedOrgs: Array.isArray(rawAuto.allowedOrgs) ? rawAuto.allowedOrgs.map(String) : [],
   };
   return {
     version: raw.version ?? CONFIG_VERSION,
@@ -395,6 +519,7 @@ export function normalizeGlobalConfig(raw = {}) {
     defaultHarnesses: Array.isArray(raw.defaultHarnesses)
       ? raw.defaultHarnesses.filter((h) => VALID_HARNESSES.includes(h))
       : [...DEFAULT_GLOBAL_CONFIG.defaultHarnesses],
+    autoInit,
     global: globalSection,
     hubs: raw.hubs && typeof raw.hubs === 'object' && !Array.isArray(raw.hubs) ? { ...raw.hubs } : {},
     defaultHub: raw.defaultHub ?? null,
@@ -516,6 +641,7 @@ function walkMarkdownFiles(baseDir, currentDir = baseDir, acc = []) {
     if (entry.name.startsWith('.')) continue;
     const full = path.join(currentDir, entry.name);
     if (entry.isDirectory()) {
+      if (currentDir === baseDir && entry.name === POLICIES_SUBDIR_NAME) continue;
       walkMarkdownFiles(baseDir, full, acc);
     } else if (entry.isFile() && entry.name.toLowerCase().endsWith('.md')) {
       if (currentDir === baseDir && entry.name.toLowerCase() === 'readme.md') continue;
@@ -563,15 +689,19 @@ export function loadCanonicalRules(repoRoot) {
 }
 
 export function readManifestAt(file) {
-  if (!fs.existsSync(file)) return { version: 1, files: [] };
+  if (!fs.existsSync(file)) return { version: 1, files: [], managedSettingsEntries: {} };
   try {
     const parsed = JSON.parse(fs.readFileSync(file, 'utf8'));
     return {
       version: parsed.version ?? 1,
       files: Array.isArray(parsed.files) ? parsed.files.map(toPosix) : [],
+      managedSettingsEntries:
+        parsed.managedSettingsEntries && typeof parsed.managedSettingsEntries === 'object'
+          ? parsed.managedSettingsEntries
+          : {},
     };
   } catch {
-    return { version: 1, files: [] };
+    return { version: 1, files: [], managedSettingsEntries: {} };
   }
 }
 

@@ -8,6 +8,12 @@ import {
   VALID_HARNESSES,
 } from './frontmatter.mjs';
 import { analyzeClaudePaths, toAntigravityGlobs } from './globs.mjs';
+import { compileExtraProjectAdapters } from './adapters.mjs';
+import {
+  POLICY_GENERATED_PREFIX,
+  loadCanonicalPolicies,
+  planPolicyProjections,
+} from './policy.mjs';
 import {
   CONFIG_FILE_NAME,
   CONFIG_VERSION,
@@ -79,12 +85,13 @@ export function renderManagedBlock(existingContent, inner, sourceLabel) {
   return `${block}\n`;
 }
 
-function isRulebookOwned(relPath, content, manifestFiles, config) {
+function isRulebookOwned(relPath, content, manifestFiles, config, projectionEntry = null) {
   const posix = toPosix(relPath);
+  if (projectionEntry?.isRootManaged) return true;
   if (manifestFiles.has(posix)) return true;
-  if (content.includes(GENERATED_PREFIX)) return true;
+  if (content.includes(GENERATED_PREFIX) || content.includes(POLICY_GENERATED_PREFIX)) return true;
   if (posix === 'CLAUDE.md' && content.trim() === '@AGENTS.md') return true;
-  if (posix === 'AGENTS.md' && config.agentsMdMode === 'managed-section') return true;
+  if ((posix === 'AGENTS.md' || posix === '.github/copilot-instructions.md') && config.agentsMdMode === 'managed-section') return true;
   return false;
 }
 
@@ -584,6 +591,36 @@ export function planProjections(repoRoot) {
     }
   }
 
+  // 4. Extra harness adapters (cursor, copilot, windsurf)
+  compileExtraProjectAdapters({
+    root,
+    config,
+    enabled,
+    validRules,
+    alwaysRules,
+    projections,
+    ruleProjections,
+    generatedBanner,
+    renderManagedBlock,
+  });
+
+  // 5. Canonical executable policies (.rules/policies/*.json & hub policies -> Codex .rules + Claude settings.json)
+  const prevManifest = readManifest(root);
+  const loadedPolicies = loadCanonicalPolicies({ scope: 'project', repoRoot: root });
+  errors.push(...loadedPolicies.errors);
+  warnings.push(...loadedPolicies.warnings);
+  const policyPlan = planPolicyProjections({
+    scope: 'project',
+    root,
+    enabled,
+    policies: loadedPolicies.policies,
+    prevManagedSettings: prevManifest.managedSettingsEntries || {},
+  });
+  errors.push(...policyPlan.errors);
+  for (const [dest, entry] of policyPlan.projections.entries()) {
+    projections.set(dest, entry);
+  }
+
   return {
     configExists,
     needsMigration,
@@ -592,6 +629,8 @@ export function planProjections(repoRoot) {
     resolvedHubOrder: resolved.resolvedHubOrder,
     rules,
     validRules,
+    policies: loadedPolicies.policies,
+    managedSettingsEntries: policyPlan.nextManagedSettings,
     overrides: resolved.overrides,
     lockedViolations: resolved.lockedViolations,
     budgetByOrigin: resolved.budgetByOrigin,
@@ -681,7 +720,7 @@ export function applySync(repoRoot, { check = false, force = false } = {}) {
       unchanged.push(rel);
       continue;
     }
-    if (!force && !isRulebookOwned(rel, existing, prevSet, plan.config)) {
+    if (!force && !isRulebookOwned(rel, existing, prevSet, plan.config, plan.projections.get(rel))) {
       conflicts.push(
         `${rel}: hand-authored file exists without rulebook ownership marker (run rulebook migrate first, or pass --force)`,
       );
@@ -692,17 +731,30 @@ export function applySync(repoRoot, { check = false, force = false } = {}) {
 
   for (const oldRel of prevManifest.files) {
     if (desiredSet.has(oldRel)) continue;
+    if (oldRel === '.claude/settings.json') continue; // Never delete user's settings.json
     const abs = resolveInside(root, oldRel);
     if (!fs.existsSync(abs)) continue;
     const stat = fs.lstatSync(abs);
     if (stat.isSymbolicLink()) continue;
     const existing = fs.readFileSync(abs, 'utf8');
-    if (force || existing.includes(GENERATED_PREFIX) || (oldRel === 'CLAUDE.md' && existing.trim() === '@AGENTS.md')) {
+    if (
+      force ||
+      existing.includes(GENERATED_PREFIX) ||
+      existing.includes(POLICY_GENERATED_PREFIX) ||
+      (oldRel === 'CLAUDE.md' && existing.trim() === '@AGENTS.md')
+    ) {
       pruned.push(oldRel);
     }
   }
 
-  const nextManifestContent = `${JSON.stringify({ version: 1, files: desiredFiles }, null, 2)}\n`;
+  const nextManifestObj = {
+    version: 1,
+    files: desiredFiles,
+    ...(plan.managedSettingsEntries && Object.keys(plan.managedSettingsEntries).length > 0
+      ? { managedSettingsEntries: plan.managedSettingsEntries }
+      : {}),
+  };
+  const nextManifestContent = `${JSON.stringify(nextManifestObj, null, 2)}\n`;
   const manifestFile = manifestPath(root);
   const manifestChanged =
     !fs.existsSync(manifestFile) || fs.readFileSync(manifestFile, 'utf8') !== nextManifestContent;
@@ -739,6 +791,10 @@ export function applySync(repoRoot, { check = false, force = false } = {}) {
           root,
           path.join(root, '.claude'),
           path.join(root, '.agents'),
+          path.join(root, '.codex'),
+          path.join(root, '.cursor'),
+          path.join(root, '.github'),
+          path.join(root, '.windsurf'),
         ]);
       }
     }
@@ -763,7 +819,7 @@ export function applySync(repoRoot, { check = false, force = false } = {}) {
 
 // Build a self-contained zero-dependency `.rules/sync.mjs` script by bundling the core pure ESM files.
 export function buildEmbeddedSyncScript(libDir) {
-  const files = ['frontmatter.mjs', 'globs.mjs', 'config.mjs', 'compiler.mjs'];
+  const files = ['frontmatter.mjs', 'globs.mjs', 'config.mjs', 'adapters.mjs', 'policy.mjs', 'compiler.mjs'];
   const header = [
     '#!/usr/bin/env node',
     '// Self-contained rulebook sync script (zero dependencies, Node 18+).',
