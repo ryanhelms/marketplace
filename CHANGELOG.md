@@ -7,6 +7,15 @@ All notable changes to this project are documented here. Versions follow
 
 ## [Unreleased]
 
+## [1.27.0] - 2026-12-11
+
+### Added
+
+- deploy harness-detection 0.2.0 (#66) (6b5709c)
+  Vendors harness-detection 0.2.0 (was 0.1.0) from ryanhelms/harness-detection@960980f, built, tested and strict-validated by ryanhelms/harness-detection CI (https://github.com/ryanhelms/harness-detection/actions/runs/48766449271).
+- deploy rulebook 0.4.0 (#67) (114eab8)
+  Vendors rulebook 0.4.0 (was 0.3.0) from ryanhelms/rulebook@0e0a6a2, built, tested and strict-validated by ryanhelms/rulebook CI (https://github.com/ryanhelms/rulebook/actions/runs/48766835831).
+
 ## [1.26.0] - 2026-12-11
 
 ### Added
