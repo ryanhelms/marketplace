@@ -3,6 +3,10 @@
 
 import { CrewFacade } from '../core/facade.mts';
 import {
+  redactTextWithBuiltinRegex,
+  scanTextForDlpFindings,
+} from '../core/pipeline.mts';
+import {
   isDesignMode,
   isHarnessId,
   isRoleId,
@@ -13,10 +17,11 @@ import {
 } from '../core/types.mts';
 import { loadWorkspaceAndHubRules } from './hub-loader.mts';
 import { delegateDesignerToOpus, probeDesignerEnvironment } from './opus-bridge.mts';
-import { probeWorkspace } from './repo-probe.mts';
+import { probeWorkspaceWithSpi } from './repo-probe.mts';
+import { createRuntimeDlpSanitizerPort, createSpiClientContainer } from './spi-port.mts';
 
 const SERVER_NAME = 'crew';
-const SERVER_VERSION = '0.1.0';
+const SERVER_VERSION = '0.2.0';
 const PROTOCOL_VERSION = '2024-11-05';
 
 interface JsonRpcRequest {
@@ -141,7 +146,7 @@ export async function dispatchMcpTool(
     case 'crew_route': {
       const prompt = typeof args['prompt'] === 'string' ? args['prompt'] : '';
       if (!prompt.trim()) throw new Error('prompt is required');
-      const workspace = probeWorkspace(repoDir, { extraTouchedPaths: touchedPaths });
+      const workspace = await probeWorkspaceWithSpi(repoDir, { extraTouchedPaths: touchedPaths });
       const forcedRoles = (asStringArray(args['force_roles']) ?? []).filter(isRoleId);
       const harness = isHarnessId(args['harness']) ? args['harness'] : 'cli';
       return facade.routeTask(prompt, workspace, { sourceHarness: harness, forcedRoles });
@@ -150,8 +155,8 @@ export async function dispatchMcpTool(
     case 'crew_compile_rules': {
       const roleRaw = args['role'];
       if (!isRoleId(roleRaw)) throw new Error(`Invalid role. Expected one of: ${ROLE_IDS.join(', ')}`);
-      const workspace = probeWorkspace(repoDir, { extraTouchedPaths: touchedPaths });
-      const loaded = loadWorkspaceAndHubRules(repoDir);
+      const workspace = await probeWorkspaceWithSpi(repoDir, { extraTouchedPaths: touchedPaths });
+      const loaded = await loadWorkspaceAndHubRules(repoDir);
       return {
         policy: facade.compileRolePolicy(roleRaw, workspace, {
           extraRules: loaded.rules,
@@ -159,6 +164,7 @@ export async function dispatchMcpTool(
         }),
         discoveredHubs: loaded.discoveredHubs,
         repoLocalRuleCount: loaded.repoLocalRuleCount,
+        rulebookProvider: loaded.rulebookProvider,
       };
     }
 
@@ -167,8 +173,8 @@ export async function dispatchMcpTool(
       const prompt = typeof args['prompt'] === 'string' ? args['prompt'] : '';
       if (!isRoleId(roleRaw)) throw new Error(`Invalid role. Expected one of: ${ROLE_IDS.join(', ')}`);
       if (!prompt.trim()) throw new Error('prompt is required');
-      const workspace = probeWorkspace(repoDir, { extraTouchedPaths: touchedPaths });
-      const loaded = loadWorkspaceAndHubRules(repoDir);
+      const workspace = await probeWorkspaceWithSpi(repoDir, { extraTouchedPaths: touchedPaths });
+      const loaded = await loadWorkspaceAndHubRules(repoDir);
       return facade.createRoleBrief({
         role: roleRaw,
         prompt,
@@ -182,8 +188,8 @@ export async function dispatchMcpTool(
       const prompt = typeof args['prompt'] === 'string' ? args['prompt'] : '';
       if (!prompt.trim()) throw new Error('prompt is required');
       const targetPaths = asStringArray(args['target_paths']);
-      const workspace = probeWorkspace(repoDir, { extraTouchedPaths: targetPaths });
-      const loaded = loadWorkspaceAndHubRules(repoDir);
+      const workspace = await probeWorkspaceWithSpi(repoDir, { extraTouchedPaths: targetPaths });
+      const loaded = await loadWorkspaceAndHubRules(repoDir);
       const permissionRaw = args['permission_mode'];
       const permissionMode: DesignerPermissionMode | undefined =
         permissionRaw === 'plan' || permissionRaw === 'acceptEdits' ? permissionRaw : undefined;
@@ -218,25 +224,34 @@ export async function dispatchMcpTool(
       const roleRaw = args['role'];
       const content = typeof args['content'] === 'string' ? args['content'] : '';
       if (!isRoleId(roleRaw)) throw new Error(`Invalid role. Expected one of: ${ROLE_IDS.join(', ')}`);
-      const workspace = probeWorkspace(repoDir, { extraTouchedPaths: touchedPaths });
-      return facade.auditHandoff({
-        role: roleRaw as RoleId,
-        content,
-        touchedPaths: touchedPaths ?? workspace.touchedPaths,
-        workspace,
+      const workspace = await probeWorkspaceWithSpi(repoDir, { extraTouchedPaths: touchedPaths });
+      const spi = createSpiClientContainer({ workspaceRoot: repoDir });
+      const dlpPort = createRuntimeDlpSanitizerPort(spi, {
+        scanText: (text, channel) => scanTextForDlpFindings(text, channel),
+        redactText: (text, replacement) => redactTextWithBuiltinRegex(text, replacement),
       });
+      return facade.auditHandoffWithDlp(
+        {
+          role: roleRaw as RoleId,
+          content,
+          touchedPaths: touchedPaths ?? workspace.touchedPaths,
+          workspace,
+        },
+        dlpPort,
+      );
     }
 
     case 'crew_status': {
-      const workspace = probeWorkspace(repoDir);
-      const loaded = loadWorkspaceAndHubRules(repoDir);
-      const designerEnv = probeDesignerEnvironment();
+      const workspace = await probeWorkspaceWithSpi(repoDir);
+      const loaded = await loadWorkspaceAndHubRules(repoDir);
+      const designerEnv = await probeDesignerEnvironment();
       return {
         server: { name: SERVER_NAME, version: SERVER_VERSION },
         workspace,
         roles: facade.listRoles().map((r) => ({ id: r.id, title: r.title, backend: r.backend, skill: r.skillName })),
         discoveredHubs: loaded.discoveredHubs,
         repoLocalRuleCount: loaded.repoLocalRuleCount,
+        rulebookProvider: loaded.rulebookProvider,
         designerEnvironment: designerEnv,
       };
     }

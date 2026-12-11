@@ -176,6 +176,10 @@ export function advanceRoutingSlip(
   };
 }
 
+export interface RoutingScorePayload {
+  readonly scores: Readonly<Record<RoleId, number>>;
+}
+
 export interface RouteTaskOptions {
   readonly sourceHarness?: HarnessId | undefined;
   readonly forcedRoles?: readonly RoleId[] | undefined;
@@ -193,7 +197,7 @@ export class ContextRoleRouter {
     this.#bus = options.bus;
   }
 
-  route(prompt: string, workspace: WorkspaceSnapshot, options: RouteTaskOptions = {}): TaskEnvelope<{ readonly scores: Readonly<Record<RoleId, number>> }> {
+  route(prompt: string, workspace: WorkspaceSnapshot, options: RouteTaskOptions = {}): TaskEnvelope<RoutingScorePayload> {
     const signals = this.#signalPipeline.run(prompt, workspace);
     const scores: Record<RoleId, number> = {
       architect: ROLE_REGISTRY.architect.baseScore,
@@ -314,7 +318,7 @@ export class ContextRoleRouter {
     };
 
     const executionPlan = buildRoleExecutionPlan(steps);
-    const envelope: TaskEnvelope<{ readonly scores: Readonly<Record<RoleId, number>> }> = Object.freeze({
+    const envelope: TaskEnvelope<RoutingScorePayload> = Object.freeze({
       id,
       correlationId,
       causationId: options.causationId ?? null,
