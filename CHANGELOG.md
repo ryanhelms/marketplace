@@ -7,6 +7,13 @@ All notable changes to this project are documented here. Versions follow
 
 ## [Unreleased]
 
+## [1.38.0] - 2026-12-11
+
+### Added
+
+- deploy northstar 0.4.0 (#82) (b0e7dfe)
+  Vendors northstar 0.4.0 (was 0.3.0) from ryanhelms/northstar@28556ee, built, tested and strict-validated by ryanhelms/northstar CI (https://github.com/ryanhelms/northstar/actions/runs/48793896611).
+
 ## [1.37.0] - 2026-12-11
 
 ### Added
