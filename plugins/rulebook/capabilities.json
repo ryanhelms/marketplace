@@ -1,7 +1,7 @@
 {
   "spiVersion": "0.2",
   "plugin": "rulebook",
-  "version": "0.5.0",
+  "version": "0.6.0",
   "provides": [
     {
       "contract": "policy-guard@1",
@@ -10,6 +10,24 @@
       "priority": 100,
       "stage": "policy",
       "features": ["evaluate-command", "evaluate-network", "compound-shell"],
+      "transports": ["exec"]
+    },
+    {
+      "contract": "rulebook-engine@0.1",
+      "contractVersion": "0.1.0",
+      "id": "rulebook",
+      "priority": 100,
+      "stage": "default",
+      "features": ["status", "effective-rules", "sync", "subscribe", "explain"],
+      "transports": ["exec"]
+    },
+    {
+      "contract": "context-provider@1",
+      "contractVersion": "1.0.0",
+      "id": "rulebook",
+      "priority": 85,
+      "stage": "default",
+      "features": ["collect", "budget-aware"],
       "transports": ["exec"]
     }
   ],
