@@ -8,19 +8,29 @@ import {
   VALID_HARNESSES,
 } from './frontmatter.mjs';
 import { analyzeClaudePaths, toAntigravityGlobs } from './globs.mjs';
+import { compileExtraProjectAdapters } from './adapters.mjs';
+import {
+  POLICY_GENERATED_PREFIX,
+  loadCanonicalPolicies,
+  planPolicyProjections,
+} from './policy.mjs';
 import {
   CONFIG_FILE_NAME,
+  CONFIG_VERSION,
   DEFAULT_CONFIG,
   PLUGIN_VERSION,
   RULES_DIR_NAME,
   configPath,
   ensureRulesGitignore,
+  hubLockPath,
   isHubRuleRelPath,
   loadCanonicalRules,
   loadConfig,
   manifestPath,
   normalizeConfig,
+  normalizeOverrideTarget,
   normalizeRuleRelPath,
+  readHubLockAt,
   readManifest,
   resolveInside,
   rulesDir,
@@ -75,12 +85,13 @@ export function renderManagedBlock(existingContent, inner, sourceLabel) {
   return `${block}\n`;
 }
 
-function isRulebookOwned(relPath, content, manifestFiles, config) {
+function isRulebookOwned(relPath, content, manifestFiles, config, projectionEntry = null) {
   const posix = toPosix(relPath);
+  if (projectionEntry?.isRootManaged) return true;
   if (manifestFiles.has(posix)) return true;
-  if (content.includes(GENERATED_PREFIX)) return true;
+  if (content.includes(GENERATED_PREFIX) || content.includes(POLICY_GENERATED_PREFIX)) return true;
   if (posix === 'CLAUDE.md' && content.trim() === '@AGENTS.md') return true;
-  if (posix === 'AGENTS.md' && config.agentsMdMode === 'managed-section') return true;
+  if ((posix === 'AGENTS.md' || posix === '.github/copilot-instructions.md') && config.agentsMdMode === 'managed-section') return true;
   return false;
 }
 
@@ -139,13 +150,57 @@ function renderAgentsMd(repoRoot, alwaysRules, modularRules, config) {
   return `${lines.join('\n')}\n`;
 }
 
+export function computeBudgetByOrigin(validRules) {
+  const byOrigin = {};
+  for (const rule of validRules) {
+    const origin = rule.hubName || 'local';
+    if (!byOrigin[origin]) {
+      byOrigin[origin] = {
+        origin,
+        isHub: Boolean(rule.hubName),
+        ruleCount: 0,
+        alwaysRuleCount: 0,
+        modularRuleCount: 0,
+        alwaysBytes: 0,
+        alwaysLines: 0,
+        alwaysEstimatedTokens: 0,
+        totalBytes: 0,
+        totalLines: 0,
+      };
+    }
+    const bucket = byOrigin[origin];
+    bucket.ruleCount += 1;
+    bucket.totalBytes += rule.bytes;
+    bucket.totalLines += rule.lines;
+    if (rule.frontmatter.mode === 'always') {
+      const bodyBytes = Buffer.byteLength(rule.body || '', 'utf8');
+      const bodyLines = rule.body ? rule.body.split(/\r?\n/).length : 0;
+      bucket.alwaysRuleCount += 1;
+      bucket.alwaysBytes += bodyBytes;
+      bucket.alwaysLines += bodyLines;
+      bucket.alwaysEstimatedTokens = Math.ceil(bucket.alwaysBytes / 4);
+    } else {
+      bucket.modularRuleCount += 1;
+    }
+  }
+  return byOrigin;
+}
+
 /**
- * Validate a list of parsed rules and resolve local overrides over pulled `hub/` rules.
- * Local rules may override a hub rule via `overrides: "hub/<name>/<path>"` or by declaring the same `id` / slug.
+ * Validate a list of parsed rules and resolve layered overrides across hubs and local rules.
+ *
+ * Precedence order (lowest -> highest):
+ *   parent hub < child hub < later subscribed hub < repo local
+ *
+ * Coexistence & override semantics:
+ *   - Rules from different hubs with generic filenames (e.g. global/core.md) coexist cleanly
+ *     unless they share an explicit frontmatter `id:` or declare `overrides: "<hub>/<rel>"`.
+ *   - Rules marked `locked: true` cannot be overridden by any higher-precedence hub or local rule.
  */
-export function resolveValidRulesWithOverrides(rules) {
+export function resolveValidRulesWithOverrides(rules, { hubOrder = [], lock = null } = {}) {
   const errors = [];
   const warnings = [];
+  const lockedViolations = [];
   const parsedValid = [];
 
   for (const rule of rules) {
@@ -176,66 +231,172 @@ export function resolveValidRulesWithOverrides(rules) {
     }
   }
 
-  const localRules = parsedValid.filter((r) => !isHubRuleRelPath(r.relPath));
-  const hubRules = parsedValid.filter((r) => isHubRuleRelPath(r.relPath));
-
-  // Detect collisions within local rules and collect explicit override targets
-  const localSlugs = new Map();
-  const explicitOverrideTargets = new Map(); // normalized hub relPath -> localRule
-  const keptLocal = [];
-
-  for (const rule of localRules) {
-    if (localSlugs.has(rule.slug)) {
-      errors.push(
-        `${rule.sourcePath}: slug "${rule.slug}" collides with ${localSlugs.get(rule.slug)} (set a unique "id" or rename the file)`,
-      );
-      continue;
-    }
-    localSlugs.set(rule.slug, rule.sourcePath);
-    keptLocal.push(rule);
-    if (typeof rule.frontmatter.overrides === 'string' && rule.frontmatter.overrides.trim()) {
-      let target = toPosix(rule.frontmatter.overrides.trim()).replace(/^\/+/, '');
-      if (target.startsWith(`${RULES_DIR_NAME}/`)) target = target.slice(RULES_DIR_NAME.length + 1);
-      explicitOverrideTargets.set(target, rule);
+  // Build deterministic hub precedence ranks from lockfile resolvedOrder (or provided hubOrder)
+  const effectiveHubOrder = [];
+  const seenHubs = new Set();
+  for (const h of hubOrder) {
+    if (h && !seenHubs.has(h)) {
+      seenHubs.add(h);
+      effectiveHubOrder.push(h);
     }
   }
+  const extraHubs = [...new Set(parsedValid.map((r) => r.hubName).filter((h) => h && !seenHubs.has(h)))].sort();
+  for (const h of extraHubs) {
+    seenHubs.add(h);
+    effectiveHubOrder.push(h);
+  }
 
-  // Filter hub rules: drop any explicitly overridden or slug-overridden by a local rule
-  const hubSlugs = new Map();
-  const keptHub = [];
+  const hubRankMap = new Map(effectiveHubOrder.map((h, idx) => [h, idx]));
+  const lockFiles = lock?.files && typeof lock.files === 'object' ? lock.files : {};
+
+  // Annotate every valid rule with its layer rank, effective locked state, and viaHubs
+  const annotated = parsedValid.map((rule) => {
+    const layerRank = rule.hubName ? (hubRankMap.get(rule.hubName) ?? effectiveHubOrder.length) : Infinity;
+    const lockMeta = lockFiles[rule.relPath] || null;
+    const isLocked = rule.locked === true || lockMeta?.locked === true;
+    return {
+      ...rule,
+      layerRank,
+      originHub: rule.hubName || null,
+      viaHubs: Array.isArray(lockMeta?.viaHubs) ? [...lockMeta.viaHubs] : [],
+      locked: isLocked,
+      overriddenRules: [],
+    };
+  });
+
+  // Process rules strictly from lowest precedence layer (base hubs) to highest (repo local)
+  annotated.sort((a, b) => {
+    if (a.layerRank !== b.layerRank) return a.layerRank - b.layerRank;
+    return a.relPath.localeCompare(b.relPath);
+  });
+
+  const activeByRelPath = new Map(); // relPath -> annotated rule
+  const activeByExplicitId = new Map(); // explicitId -> annotated rule
+  const seenSameLayerSlug = new Map(); // "<hubName|__local__>:<slug>" -> sourcePath
+  const allSeenRelPaths = new Map(); // relPath -> annotated rule (including already-overridden rules)
   const overrides = [];
 
-  for (const hRule of hubRules) {
-    const explicitLocal = explicitOverrideTargets.get(hRule.relPath);
-    if (explicitLocal) {
-      overrides.push({ overridden: hRule.sourcePath, by: explicitLocal.sourcePath, reason: 'explicit overrides' });
-      continue;
-    }
-    if (localSlugs.has(hRule.slug)) {
-      overrides.push({ overridden: hRule.sourcePath, by: localSlugs.get(hRule.slug), reason: 'matching slug/id' });
-      continue;
-    }
-    if (hubSlugs.has(hRule.slug)) {
+  for (const rule of annotated) {
+    const layerKey = `${rule.hubName || '__local__'}:${rule.slug}`;
+    if (seenSameLayerSlug.has(layerKey)) {
       errors.push(
-        `${hRule.sourcePath}: hub rule slug "${hRule.slug}" collides with ${hubSlugs.get(hRule.slug)} (exclude one or assign unique ids)`,
+        `${rule.sourcePath}: slug "${rule.slug}" collides with ${seenSameLayerSlug.get(layerKey)} within the same ${rule.hubName ? `hub "${rule.hubName}"` : 'local scope'} (set a unique "id" or rename the file)`,
       );
       continue;
     }
-    hubSlugs.set(hRule.slug, hRule.sourcePath);
-    keptHub.push(hRule);
+    seenSameLayerSlug.set(layerKey, rule.sourcePath);
+    allSeenRelPaths.set(rule.relPath, rule);
+
+    let blockedByLock = false;
+
+    // 1. Explicit `overrides:` target
+    if (typeof rule.frontmatter.overrides === 'string' && rule.frontmatter.overrides.trim()) {
+      const targetRel = normalizeOverrideTarget(rule.frontmatter.overrides);
+      const target = targetRel ? activeByRelPath.get(targetRel) : null;
+      if (target) {
+        if (target.layerRank >= rule.layerRank) {
+          errors.push(
+            `${rule.sourcePath}: "overrides" target "${targetRel}" is not in a lower-precedence layer than "${rule.sourcePath}"`,
+          );
+          continue;
+        }
+        if (target.locked) {
+          const msg = `${rule.sourcePath}: cannot override locked rule "${target.sourcePath}" (marked locked: true in hub "${target.hubName}")`;
+          errors.push(msg);
+          lockedViolations.push({
+            code: 'locked_rule_override_attempt',
+            file: rule.sourcePath,
+            target: target.sourcePath,
+            hub: target.hubName,
+            message: msg,
+          });
+          blockedByLock = true;
+        } else {
+          activeByRelPath.delete(target.relPath);
+          if (target.explicitId && activeByExplicitId.get(target.explicitId) === target) {
+            activeByExplicitId.delete(target.explicitId);
+          }
+          const rec = {
+            overridden: target.sourcePath,
+            overriddenRelPath: target.relPath,
+            overriddenHub: target.hubName,
+            by: rule.sourcePath,
+            byRelPath: rule.relPath,
+            byHub: rule.hubName,
+            reason: 'explicit overrides',
+          };
+          overrides.push(rec);
+          rule.overriddenRules.push(rec);
+        }
+      } else if (targetRel && !allSeenRelPaths.has(targetRel)) {
+        warnings.push(`${rule.sourcePath}: "overrides" target "${targetRel}" does not match any pulled hub rule`);
+      }
+    }
+
+    if (blockedByLock) continue;
+
+    // 2. Explicit `id:` replacement across layers (or local file slug matching a lower hub's explicit `id:`)
+    const idLookupKey = rule.hasExplicitId ? rule.explicitId : (!rule.fromHub ? rule.slug : null);
+    if (idLookupKey) {
+      const existing = activeByExplicitId.get(idLookupKey);
+      if (existing && existing.layerRank < rule.layerRank) {
+        if (existing.locked) {
+          const msg = `${rule.sourcePath}: cannot override locked rule "${existing.sourcePath}" via matching id "${idLookupKey}" (marked locked: true in hub "${existing.hubName}")`;
+          errors.push(msg);
+          lockedViolations.push({
+            code: 'locked_rule_override_attempt',
+            file: rule.sourcePath,
+            target: existing.sourcePath,
+            hub: existing.hubName,
+            message: msg,
+          });
+          blockedByLock = true;
+        } else {
+          activeByRelPath.delete(existing.relPath);
+          activeByExplicitId.delete(idLookupKey);
+          const rec = {
+            overridden: existing.sourcePath,
+            overriddenRelPath: existing.relPath,
+            overriddenHub: existing.hubName,
+            by: rule.sourcePath,
+            byRelPath: rule.relPath,
+            byHub: rule.hubName,
+            reason: rule.hasExplicitId ? 'matching explicit id' : 'matching hub explicit id',
+          };
+          overrides.push(rec);
+          rule.overriddenRules.push(rec);
+        }
+      }
+    }
+
+    if (blockedByLock) continue;
+
+    activeByRelPath.set(rule.relPath, rule);
+    if (rule.hasExplicitId) {
+      activeByExplicitId.set(rule.explicitId, rule);
+    }
   }
 
-  // Warn if an explicit `overrides` points to a non-existent hub rule
-  const hubRelSet = new Set(hubRules.map((h) => h.relPath));
-  for (const [target, localRule] of explicitOverrideTargets.entries()) {
-    if (!hubRelSet.has(target)) {
-      warnings.push(`${localRule.sourcePath}: "overrides" target "${target}" does not match any pulled hub rule`);
+  // Final check: ensure no two active rules collide on flat output slug (for .agents/rules/<slug>.md & Claude skills)
+  const finalSlugMap = new Map();
+  const validRules = [];
+  for (const rule of activeByRelPath.values()) {
+    if (finalSlugMap.has(rule.slug)) {
+      errors.push(
+        `${rule.sourcePath}: output slug "${rule.slug}" collides with ${finalSlugMap.get(rule.slug)} (assign unique "id" values)`,
+      );
+      continue;
     }
+    finalSlugMap.set(rule.slug, rule.sourcePath);
+    validRules.push(rule);
   }
 
   return {
-    validRules: [...keptHub, ...keptLocal],
+    validRules,
+    resolvedHubOrder: effectiveHubOrder,
     overrides,
+    lockedViolations,
+    budgetByOrigin: computeBudgetByOrigin(validRules),
     errors,
     warnings,
   };
@@ -244,9 +405,13 @@ export function resolveValidRulesWithOverrides(rules) {
 // Pure planning step: compute every desired output projection from `.rules/` without touching disk.
 export function planProjections(repoRoot) {
   const root = path.resolve(repoRoot);
-  const { exists: configExists, config, errors: configErrors } = loadConfig(root);
+  const { exists: configExists, config, needsMigration, errors: configErrors } = loadConfig(root);
+  const lock = readHubLockAt(hubLockPath(root));
+  const hubOrder = Array.isArray(lock?.resolvedOrder) && lock.resolvedOrder.length > 0
+    ? lock.resolvedOrder
+    : (config.hubs || []).map((h) => h.name).filter(Boolean);
   const rules = loadCanonicalRules(root);
-  const resolved = resolveValidRulesWithOverrides(rules);
+  const resolved = resolveValidRulesWithOverrides(rules, { hubOrder, lock });
   const errors = [...configErrors, ...resolved.errors];
   const warnings = [...resolved.warnings];
   const validRules = resolved.validRules;
@@ -262,6 +427,7 @@ export function planProjections(repoRoot) {
       const pa = a.frontmatter.priority ?? 50;
       const pb = b.frontmatter.priority ?? 50;
       if (pa !== pb) return pa - pb;
+      if (a.layerRank !== b.layerRank) return a.layerRank - b.layerRank;
       return a.relPath.localeCompare(b.relPath);
     });
 
@@ -425,12 +591,49 @@ export function planProjections(repoRoot) {
     }
   }
 
+  // 4. Extra harness adapters (cursor, copilot, windsurf)
+  compileExtraProjectAdapters({
+    root,
+    config,
+    enabled,
+    validRules,
+    alwaysRules,
+    projections,
+    ruleProjections,
+    generatedBanner,
+    renderManagedBlock,
+  });
+
+  // 5. Canonical executable policies (.rules/policies/*.json & hub policies -> Codex .rules + Claude settings.json)
+  const prevManifest = readManifest(root);
+  const loadedPolicies = loadCanonicalPolicies({ scope: 'project', repoRoot: root });
+  errors.push(...loadedPolicies.errors);
+  warnings.push(...loadedPolicies.warnings);
+  const policyPlan = planPolicyProjections({
+    scope: 'project',
+    root,
+    enabled,
+    policies: loadedPolicies.policies,
+    prevManagedSettings: prevManifest.managedSettingsEntries || {},
+  });
+  errors.push(...policyPlan.errors);
+  for (const [dest, entry] of policyPlan.projections.entries()) {
+    projections.set(dest, entry);
+  }
+
   return {
     configExists,
+    needsMigration,
     config,
+    lock,
+    resolvedHubOrder: resolved.resolvedHubOrder,
     rules,
     validRules,
+    policies: loadedPolicies.policies,
+    managedSettingsEntries: policyPlan.nextManagedSettings,
     overrides: resolved.overrides,
+    lockedViolations: resolved.lockedViolations,
+    budgetByOrigin: resolved.budgetByOrigin,
     projections,
     ruleProjections,
     errors,
@@ -517,7 +720,7 @@ export function applySync(repoRoot, { check = false, force = false } = {}) {
       unchanged.push(rel);
       continue;
     }
-    if (!force && !isRulebookOwned(rel, existing, prevSet, plan.config)) {
+    if (!force && !isRulebookOwned(rel, existing, prevSet, plan.config, plan.projections.get(rel))) {
       conflicts.push(
         `${rel}: hand-authored file exists without rulebook ownership marker (run rulebook migrate first, or pass --force)`,
       );
@@ -528,17 +731,30 @@ export function applySync(repoRoot, { check = false, force = false } = {}) {
 
   for (const oldRel of prevManifest.files) {
     if (desiredSet.has(oldRel)) continue;
+    if (oldRel === '.claude/settings.json') continue; // Never delete user's settings.json
     const abs = resolveInside(root, oldRel);
     if (!fs.existsSync(abs)) continue;
     const stat = fs.lstatSync(abs);
     if (stat.isSymbolicLink()) continue;
     const existing = fs.readFileSync(abs, 'utf8');
-    if (force || existing.includes(GENERATED_PREFIX) || (oldRel === 'CLAUDE.md' && existing.trim() === '@AGENTS.md')) {
+    if (
+      force ||
+      existing.includes(GENERATED_PREFIX) ||
+      existing.includes(POLICY_GENERATED_PREFIX) ||
+      (oldRel === 'CLAUDE.md' && existing.trim() === '@AGENTS.md')
+    ) {
       pruned.push(oldRel);
     }
   }
 
-  const nextManifestContent = `${JSON.stringify({ version: 1, files: desiredFiles }, null, 2)}\n`;
+  const nextManifestObj = {
+    version: 1,
+    files: desiredFiles,
+    ...(plan.managedSettingsEntries && Object.keys(plan.managedSettingsEntries).length > 0
+      ? { managedSettingsEntries: plan.managedSettingsEntries }
+      : {}),
+  };
+  const nextManifestContent = `${JSON.stringify(nextManifestObj, null, 2)}\n`;
   const manifestFile = manifestPath(root);
   const manifestChanged =
     !fs.existsSync(manifestFile) || fs.readFileSync(manifestFile, 'utf8') !== nextManifestContent;
@@ -575,6 +791,10 @@ export function applySync(repoRoot, { check = false, force = false } = {}) {
           root,
           path.join(root, '.claude'),
           path.join(root, '.agents'),
+          path.join(root, '.codex'),
+          path.join(root, '.cursor'),
+          path.join(root, '.github'),
+          path.join(root, '.windsurf'),
         ]);
       }
     }
@@ -599,7 +819,7 @@ export function applySync(repoRoot, { check = false, force = false } = {}) {
 
 // Build a self-contained zero-dependency `.rules/sync.mjs` script by bundling the core pure ESM files.
 export function buildEmbeddedSyncScript(libDir) {
-  const files = ['frontmatter.mjs', 'globs.mjs', 'config.mjs', 'compiler.mjs'];
+  const files = ['frontmatter.mjs', 'globs.mjs', 'config.mjs', 'adapters.mjs', 'policy.mjs', 'compiler.mjs'];
   const header = [
     '#!/usr/bin/env node',
     '// Self-contained rulebook sync script (zero dependencies, Node 18+).',
@@ -648,7 +868,7 @@ console.log(
   return `${header}${chunks.join('\n\n')}\n${footer}`;
 }
 
-// Initialize `.rules/` in a repository with v2 config & starter core rule (if none exist), then sync.
+// Initialize `.rules/` in a repository with v3 config & starter core rule (if none exist), then sync.
 export function initRepo(
   repoRoot,
   {
@@ -668,7 +888,7 @@ export function initRepo(
   const now = new Date().toISOString();
   const cfg = normalizeConfig({
     ...(existingCfg.exists && !force ? existingCfg.config : {}),
-    version: 2,
+    version: CONFIG_VERSION,
     initialized: true,
     initializedAt: existingCfg.exists && existingCfg.config.initializedAt ? existingCfg.config.initializedAt : now,
     pluginVersion: PLUGIN_VERSION,
@@ -747,7 +967,7 @@ export function initRepo(
 // Create or update a canonical rule under `.rules/` and immediately sync projections.
 export function upsertRule(
   repoRoot,
-  { name, mode, description, paths, harnesses, priority, id, overrides, body, sync = true, force = false },
+  { name, mode, description, paths, harnesses, priority, id, overrides, locked, body, sync = true, force = false },
 ) {
   const root = path.resolve(repoRoot);
   const relPath = normalizeRuleRelPath(name);
@@ -761,6 +981,7 @@ export function upsertRule(
   if (Array.isArray(harnesses) && harnesses.length > 0) fmData.harnesses = harnesses;
   if (priority !== undefined && priority !== null) fmData.priority = priority;
   if (overrides !== undefined && overrides !== '') fmData.overrides = overrides;
+  if (locked !== undefined) fmData.locked = Boolean(locked);
 
   const validation = validateRuleFrontmatter(fmData, `${RULES_DIR_NAME}/${relPath}`);
   const globErrors = [];
@@ -778,7 +999,7 @@ export function upsertRule(
   }
 
   const fm = serializeFrontmatter(fmData, {
-    keyOrder: ['id', 'description', 'mode', 'paths', 'harnesses', 'priority', 'overrides'],
+    keyOrder: ['id', 'description', 'mode', 'paths', 'harnesses', 'priority', 'overrides', 'locked'],
     alwaysQuoteKeys: new Set(['description', 'paths', 'overrides']),
   });
   const cleanBody = String(body ?? '').replace(/\r\n/g, '\n').trim();

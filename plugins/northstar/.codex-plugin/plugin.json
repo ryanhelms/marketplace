@@ -1,0 +1,23 @@
+{
+  "name": "northstar",
+  "version": "0.3.0",
+  "description": "Autonomous tri-agent (Antigravity, Claude Code, Codex) roadmap and trajectory system backed by GitHub Wikis, Issues, Discussions, Milestones, and Projects v2.",
+  "author": {
+    "name": "ryanhelms",
+    "url": "https://github.com/ryanhelms/northstar"
+  },
+  "repository": "https://github.com/ryanhelms/northstar",
+  "license": "MIT",
+  "skills": "./skills/",
+  "mcpServers": "./.mcp.json",
+  "interface": {
+    "displayName": "Northstar",
+    "shortDescription": "Tri-agent evolving roadmaps backed by GitHub Wikis, Issues & Discussions",
+    "developerName": "ryanhelms",
+    "defaultPrompt": [
+      "Initialize Northstar Trajectory and GitHub labels for this repository",
+      "Run the tri-agent Northstar roadmap swarm in full-auto mode",
+      "Inspect the current Roadmap DAG, resurfaced maybe-later triggers, and human decisions needed"
+    ]
+  }
+}

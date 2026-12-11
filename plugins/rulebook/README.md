@@ -1,8 +1,10 @@
 # rulebook
 
-A zero-dependency cross-harness rules manager and provider reference MCP server for **Claude Code**, **OpenAI Codex**, and **Google Antigravity**.
+A zero-dependency cross-harness rules, execution policy, and provider reference MCP server for **Claude Code**, **OpenAI Codex**, **Google Antigravity**, **Cursor**, **Windsurf**, and **GitHub Copilot**.
 
-Author repository rules once in `.rules/` (project scope) or `~/.config/rulebook/rules/` (global scope), optionally share rules and composable packs across repos through a **centralized rulebook hub repository**, keep every harness projection deterministic and drift-free, and ground rule authoring in bundled per-provider official rules and plugin reference documentation.
+**Documentation:** [rulebook.helms.ai/docs](https://rulebook.helms.ai/docs) · [Knowledge Graph](https://rulebook.helms.ai/docs/graph) · [`/llms.txt`](https://rulebook.helms.ai/llms.txt)
+
+Author repository rules and command execution policies once in `.rules/` (project scope) or `~/.config/rulebook/rules/` (global scope), automatically and idempotently absorb existing per-harness files (`CLAUDE.md`, `AGENTS.md`, `GEMINI.md`, `.cursor/rules/`, `.codex/rules/*.rules`, and more) with timestamped backups, optionally share rules across **1-to-many inheriting hubs**, and integrate cleanly over the open **[Harness SPI](https://harness-spi.helms.ai)** IoC service registry (`harness-discovery@1` consumer + `policy-guard@1` provider).
 
 ## Why `.rules/` + Compiled Projections?
 
@@ -14,18 +16,26 @@ Author repository rules once in `.rules/` (project scope) or `~/.config/rulebook
 
 Because no harness auto-scans `.rules/` or `~/.config/rulebook/rules/`, rulebook projects each canonical mode cleanly with **zero double-loading**:
 
-- `mode: always` -> `AGENTS.md` (and `CLAUDE.md` `@AGENTS.md` shim for project scope; safe `managed-section` blocks for global root files).
+- `mode: always` -> `AGENTS.md` (and `CLAUDE.md` `@AGENTS.md` shim for project scope; safe `managed-section` blocks for global root files), plus Cursor (`.cursor/rules/*.mdc`), Windsurf (`.windsurf/rules/*.md`), and GitHub Copilot (`.github/copilot-instructions.md` & `.github/instructions/*.instructions.md`) adapters when detected or configured.
 - `mode: glob` -> `.claude/rules/<relPath>` (`paths:` YAML list) + flat `.agents/rules/<slug>.md` (`trigger: glob`, braces expanded, `**/` prefixed) + compact Codex index row in `AGENTS.md`.
 - `mode: on-demand` -> flat `.agents/rules/<slug>.md` (`trigger: model_decision`) + `.claude/skills/rule-<slug>/SKILL.md` (`user-invocable: false`) + compact Codex index row in `AGENTS.md`.
 - `mode: manual` -> flat `.agents/rules/<slug>.md` (`trigger: manual`) + `.claude/skills/rule-<slug>/SKILL.md` (`disable-model-invocation: true`) + compact Codex index row in `AGENTS.md`.
+- **Canonical Execution Policies (`policies/*.json`)** -> compiled directly to Codex Starlark `.codex/rules/*.rules` (`prefix_rule(...)`) and evaluated live through the `policy-guard@1` Harness SPI contract.
 
-## Optional Centralized Hub Repositories
+## Idempotent Bootstrap, Absorption & Harness SPI IoC (v0.4)
 
-Rulebook works standalone per project without any hub. For teams or multi-repo personal setups, initialize a centralized hub in any user-selected git repo:
+- **Idempotent `bootstrap` / `adopt` / `absorb` / `restore`**: Safe to re-run manually or via session hooks (`hooks.json`). Always takes a timestamped backup under `~/.config/rulebook/backups/` before modifying any existing harness instruction or Starlark policy file; re-running when already converged is a zero-diff no-op.
+- **Zero-Coupling Harness SPI Integration**: Consumes `harness-discovery@1` via 6-tier DI precedence (`~/.config/harness-spi/` with built-in zero-dependency fallback when no external provider is installed), subscribes to contract-scoped CloudEvents with self-echo suppression, and registers itself as a `policy-guard@1` provider (`capabilities.json`). Inspect active bindings anytime with `node scripts/rulebook.mjs providers`.
 
-- Scaffolds `rulebook-hub.json`, `rules/{global,stacks,workflows}/`, composable `packs/*.json` (supporting `extends`), and an auto-maintained `README.md` catalog, registered in `~/.config/rulebook/config.json`.
-- `hub_store` writes or promotes project rules into the hub and **auto-commits locally by default** (never auto-pushes).
-- `hub_subscribe` + `hub_sync` materialize subscribed packs/rules into `.rules/hub/<hub>/` (or `~/.config/rulebook/rules/hub/<hub>/`) with SHA-256 locking in `hub-lock.json` — keeping committed `.rules/config.json` portable (no machine-specific absolute paths) and supporting clean local overrides via `overrides: "hub/<hub>/<rel>"`.
+## Optional Multi-Hub Layering & Hub Inheritance (Config v3)
+
+Rulebook works standalone per project without any hub. For teams or multi-repo personal setups, compose rules across **1-to-many hubs** and **hub-to-hub inheritance chains** (e.g., `org-base` -> `plugins-hub` / `plugin-sites-hub` -> repo local overrides):
+
+- **Hub repositories (`rulebook-hub.json` v2)** scaffold `rules/{global,stacks,workflows}/`, composable `packs/*.json` (supporting intra-hub `extends` and cross-hub `"<parent-hub>:<pack>"`), optional `extends` (parent hubs with transitive git remote auto-resolution), optional `requiredPacks` (always included whenever the hub is used), and an auto-maintained `README.md` catalog.
+- **1-to-many subscriptions (`hubs: [...]`)** work in both project (`.rules/config.json` v3) and global (`~/.config/rulebook/config.json` v3) scopes. `hub_subscribe` upserts by hub name (preserving existing hubs), with ordering (`before` / `after` / `position` / `reorder`) and clean `unsubscribe`.
+- **Origin-namespaced materialization & diamond deduplication**: pulled rules materialize under `.rules/hub/<origin-hub>/<relPath>` with SHA-256 locking and topological `resolvedOrder` in `hub-lock.json` v2 — keeping committed `.rules/config.json` portable and offline `.rules/sync.mjs` deterministic.
+- **Layer precedence & strict policy locks**: `parent hub < child hub < later subscribed hub < repo local`. Generic filenames across hubs (like `global/core.md`) coexist cleanly unless rules share an explicit frontmatter `id:` or declare `overrides: "<hub>/<rel>"`. Base rules marked `locked: true` cannot be excluded or overridden downstream.
+- **Provenance & migration**: `rulebook explain` / `rules_explain` traces the resolved hub DAG, override chain, and per-origin byte/line/token budgets. Upgrade legacy v1/v2 configs explicitly via `rulebook config migrate --apply` (or `rules_migrate_config`).
 
 ## Install
 
@@ -67,30 +77,62 @@ Clone this repository (or copy `plugins/rulebook` from `ryanhelms/marketplace`) 
 Zero external dependencies, launched over stdio (`node scripts/rulebook.mjs mcp`):
 
 - **Resources (`16`)**: `rulebook://docs/index` and `rulebook://docs/{claude,codex,antigravity}/<topic>` backed by `references/`.
-- **Reference tools**: `docs_list`, `docs_read`, `docs_search`, `docs_matrix`.
-- **Rule & status tools** (project + global scopes): `rules_status`, `rules_init`, `rules_list`, `rules_read`, `rules_upsert`, `rules_remove`, `rules_sync`, `rules_audit`, `rules_migrate`.
-- **Centralized hub tools**: `hub_init`, `hub_register`, `hub_browse`, `hub_store`, `hub_subscribe`, `hub_sync`.
+- **27 MCP Tools**:
+  - **Reference tools**: `docs_list`, `docs_read`, `docs_search`, `docs_matrix`.
+  - **Rule, provenance, bootstrap & migration tools** (project + global scopes): `rules_status`, `rules_init`, `rules_list`, `rules_read`, `rules_upsert`, `rules_remove`, `rules_sync`, `rules_audit`, `rules_explain`, `rules_migrate`, `rules_migrate_config`, `rules_bootstrap`, `rules_adopt`, `rules_absorb`, `rules_restore`.
+  - **Policy tools**: `policies_list`, `policies_upsert`, `policies_remove`, `policies_evaluate`.
+  - **Multi-hub & inheritance tools**: `hub_init`, `hub_extend`, `hub_register`, `hub_browse`, `hub_store`, `hub_subscribe`, `hub_sync`.
 
 ## CLI Usage
 
 ```bash
 node scripts/rulebook.mjs status
+node scripts/rulebook.mjs bootstrap --global
+node scripts/rulebook.mjs adopt --global --dry-run
+node scripts/rulebook.mjs providers
 node scripts/rulebook.mjs init --embed-sync
 node scripts/rulebook.mjs init --global
-node scripts/rulebook.mjs hub init ~/GitHub/my-org/rulebook-hub --name personal
-node scripts/rulebook.mjs hub subscribe --hub personal --packs base
+node scripts/rulebook.mjs hub init ~/GitHub/my-org/org-rules --name org-base --required-packs security
+node scripts/rulebook.mjs hub init ~/GitHub/my-org/plugins-rules --name plugins-hub --extends org-base
+node scripts/rulebook.mjs hub subscribe --hub plugins-hub --packs base
+node scripts/rulebook.mjs hub subscribe --hub web-hub --packs cloudflare
+node scripts/rulebook.mjs explain
+node scripts/rulebook.mjs config migrate --apply
 node scripts/rulebook.mjs sync --check
 node scripts/rulebook.mjs audit
 ```
 
-## Development
+## Development & Zero-Install Local Testing
+
+Test and debug `rulebook` directly from your local git checkout without installing it:
 
 ```bash
-npm test
-claude plugin validate --strict .
+# Run manifest parity checks, unit tests, strict plugin validation,
+# live MCP smoke tests (verifying pluginRoot), and harness shadowing checks
+npm run dev:check
+
+# Claude Code (official --plugin-dir: overrides any installed copy, supports /reload-plugins)
+npm run dev:claude -- --cwd /path/to/test-repo
+# Or directly:
+claude --plugin-dir /path/to/rulebook
+
+# Google Antigravity
+# - Inside this repo: auto-loads live via .agents/plugins.json (no install needed)
+# - Across all other workspaces (live via ~/.gemini/config/plugins.json):
+npm run dev:antigravity -- on
+npm run dev:antigravity -- status
+npm run dev:antigravity -- off
+
+# OpenAI Codex (zero-install live MCP via -c mcp_servers + RULEBOOK_PLUGIN_ROOT)
+npm run dev:codex -- --cwd /path/to/test-repo
+# Full Codex plugin bundle test (.codex-plugin/ + skills/ staged cleanly without .git/):
+npm run dev:codex -- --sync-plugin --cwd /path/to/test-repo
+npm run dev:codex -- --clean-plugin
 ```
 
-Releases are vendored automatically into [ryanhelms/marketplace](https://github.com/ryanhelms/marketplace) via `.github/workflows/vendor.yml` whenever the version in `.claude-plugin/plugin.json` changes.
+`rules_status` (MCP) and `node scripts/rulebook.mjs status` report `pluginRoot`, so you can confirm at any time inside a session that the live repository checkout is executing rather than a cached install.
+
+Releases are vendored automatically into [ryanhelms/marketplace](https://github.com/ryanhelms/marketplace) via `.github/workflows/vendor.yml` whenever the version in `.claude-plugin/plugin.json` changes. `.agents/` and `tools/` are excluded from `vendor.json` so dev tooling never ships in the marketplace bundle.
 
 ## License
 

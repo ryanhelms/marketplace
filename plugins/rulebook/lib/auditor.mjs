@@ -10,7 +10,8 @@ import {
   planProjections,
 } from './compiler.mjs';
 import { pullHubRules } from './hub.mjs';
-import { RULES_DIR_NAME, toPosix } from './config.mjs';
+import { auditGlobal } from './global.mjs';
+import { RULES_DIR_NAME, globalConfigPath, globalHubLockPath, loadGlobalConfig, toPosix } from './config.mjs';
 
 const VALID_ANTIGRAVITY_TRIGGERS = new Set(['always_on', 'model_decision', 'glob', 'manual']);
 
@@ -88,6 +89,78 @@ function checkSymlinkTarget(repoRoot, fullPath, relPath, harness, findings) {
   }
 }
 
+function appendHubCheckFindings(hubCheck, findings, { configFile, lockFile, syncCmd }) {
+  if (hubCheck.lockedTampered?.length > 0) {
+    for (const msg of hubCheck.lockedTampered) {
+      findings.push({
+        severity: 'error',
+        code: 'locked_rule_tampered',
+        provider: 'cross-provider',
+        file: msg.split(':')[0],
+        message: msg,
+        docUri: 'rulebook://docs/index',
+      });
+    }
+  }
+
+  if (hubCheck.conflicts?.length > 0) {
+    for (const c of hubCheck.conflicts) {
+      if (hubCheck.lockedTampered?.includes(c)) continue;
+      findings.push({
+        severity: 'warning',
+        code: 'hub_local_modification',
+        provider: 'cross-provider',
+        file: c.split(':')[0],
+        message: c,
+        docUri: 'rulebook://docs/index',
+      });
+    }
+    return;
+  }
+
+  if (!hubCheck.ok && hubCheck.errors?.length > 0) {
+    for (const e of hubCheck.errors) {
+      const isLockedExcluded = e.startsWith('locked_rule_excluded:');
+      const isCycle = /Circular (hub|pack) inheritance/i.test(e);
+      const isRefConflict = /conflicting transitive ref pins/i.test(e);
+      const isMigration = /requires v3 migration/i.test(e);
+      const isHardError = isLockedExcluded || isCycle || isRefConflict || isMigration;
+      const code = isLockedExcluded
+        ? 'locked_rule_excluded'
+        : isCycle
+          ? 'hub_inheritance_cycle'
+          : isRefConflict
+            ? 'hub_ref_conflict'
+            : isMigration
+              ? 'config_migration_required'
+              : 'hub_unresolved';
+      findings.push({
+        severity: isHardError ? 'error' : 'warning',
+        code,
+        provider: 'cross-provider',
+        file: configFile,
+        message: e,
+        docUri: 'rulebook://docs/index',
+      });
+    }
+    return;
+  }
+
+  if (!hubCheck.inSync) {
+    const hubNames = hubCheck.resolvedOrder?.length > 0
+      ? hubCheck.resolvedOrder.join(', ')
+      : (hubCheck.hubName || 'centralized hubs');
+    findings.push({
+      severity: 'warning',
+      code: 'hub_behind_upstream',
+      provider: 'cross-provider',
+      file: lockFile,
+      message: `Centralized hub(s) [${hubNames}] have updates (${hubCheck.added.length} added, ${hubCheck.updated.length} updated, ${hubCheck.pruned.length} pruned). Run ${syncCmd}.`,
+      docUri: 'rulebook://docs/index',
+    });
+  }
+}
+
 /**
  * Run a full deterministic cross-harness audit on `repoRoot`.
  */
@@ -108,57 +181,57 @@ export function auditRepo(repoRoot, { env = process.env } = {}) {
     });
   }
 
-  // Check for personal absolute paths leaked into committed .rules/config.json hub settings
-  const rawHubPath = plan.config.hub?.path;
-  if (typeof rawHubPath === 'string' && (path.isAbsolute(rawHubPath) || rawHubPath.startsWith('~/') || /^[A-Za-z]:[\\/]/.test(rawHubPath))) {
+  if (plan.needsMigration) {
     findings.push({
       severity: 'error',
-      code: 'hub_absolute_path_in_config',
+      code: 'config_migration_required',
       provider: 'cross-provider',
       file: `${RULES_DIR_NAME}/config.json`,
-      message: `Committed .rules/config.json contains machine-specific hub.path "${rawHubPath}". Register local hubs in ~/.config/rulebook/config.json or .rules/local.json and reference by hub.name instead.`,
+      message: 'Project config uses legacy v1/v2 schema. Run "rulebook config migrate --apply" (or MCP tool rules_migrate_config).',
       docUri: 'rulebook://docs/index',
     });
   }
 
-  // Check hub freshness & local-edit conflicts when a centralized hub subscription is enabled
-  if (plan.configExists && plan.config.hub?.enabled) {
-    const hubCheck = pullHubRules({ repoRoot: root, scope: 'project', check: true, env });
-    if (hubCheck.conflicts?.length > 0) {
-      for (const c of hubCheck.conflicts) {
-        findings.push({
-          severity: 'warning',
-          code: 'hub_local_modification',
-          provider: 'cross-provider',
-          file: c.split(':')[0],
-          message: c,
-          docUri: 'rulebook://docs/index',
-        });
-      }
-    } else if (!hubCheck.ok && hubCheck.errors?.length > 0) {
-      for (const e of hubCheck.errors) {
-        findings.push({
-          severity: 'warning',
-          code: 'hub_unresolved',
-          provider: 'cross-provider',
-          file: `${RULES_DIR_NAME}/config.json`,
-          message: e,
-          docUri: 'rulebook://docs/index',
-        });
-      }
-    } else if (!hubCheck.inSync) {
+  // Check for personal absolute paths leaked into committed .rules/config.json hub subscriptions
+  for (const sub of plan.config.hubs || []) {
+    const rawHubPath = sub?.path;
+    if (typeof rawHubPath === 'string' && (path.isAbsolute(rawHubPath) || rawHubPath.startsWith('~/') || /^[A-Za-z]:[\\/]/.test(rawHubPath))) {
       findings.push({
-        severity: 'warning',
-        code: 'hub_behind_upstream',
+        severity: 'error',
+        code: 'hub_absolute_path_in_config',
         provider: 'cross-provider',
-        file: `${RULES_DIR_NAME}/hub-lock.json`,
-        message: `Centralized hub "${hubCheck.hubName}" has updates (${hubCheck.added.length} added, ${hubCheck.updated.length} updated, ${hubCheck.pruned.length} pruned). Run rulebook hub sync.`,
+        file: `${RULES_DIR_NAME}/config.json`,
+        message: `Committed .rules/config.json contains machine-specific hubs[].path "${rawHubPath}" for hub "${sub.name || '<unnamed>'}". Register local hubs in ~/.config/rulebook/config.json or .rules/local.json and reference by name instead.`,
         docUri: 'rulebook://docs/index',
       });
     }
   }
 
+  // Check multi-hub freshness, lock tampering, cycles, and ref conflicts when any hub subscription is enabled
+  const enabledHubs = (plan.config.hubs || []).filter((h) => h && h.enabled !== false);
+  if (plan.configExists && !plan.needsMigration && enabledHubs.length > 0) {
+    const hubCheck = pullHubRules({ repoRoot: root, scope: 'project', check: true, env });
+    appendHubCheckFindings(hubCheck, findings, {
+      configFile: `${RULES_DIR_NAME}/config.json`,
+      lockFile: `${RULES_DIR_NAME}/hub-lock.json`,
+      syncCmd: 'rulebook hub sync',
+    });
+  }
+
+  for (const lv of plan.lockedViolations || []) {
+    findings.push({
+      severity: 'error',
+      code: lv.code,
+      provider: 'cross-provider',
+      file: lv.file,
+      message: lv.message,
+      docUri: 'rulebook://docs/index',
+    });
+  }
+
   for (const err of plan.errors) {
+    if (plan.lockedViolations?.some((lv) => lv.message === err)) continue;
+    if (plan.needsMigration && /config version|Legacy singular/i.test(err)) continue;
     const isBrace = /brace/i.test(err);
     const isGlob = /glob|bracket/i.test(err);
     findings.push({
@@ -447,6 +520,8 @@ export function auditRepo(repoRoot, { env = process.env } = {}) {
       warnings: warningCount,
       info: findings.filter((f) => f.severity === 'info').length,
     },
+    resolvedHubOrder: plan.resolvedHubOrder,
+    budgetByOrigin: plan.budgetByOrigin,
     budgets: {
       agentsMd: {
         bytes: agentsMdBytes,
@@ -468,4 +543,28 @@ export function auditRepo(repoRoot, { env = process.env } = {}) {
     },
     findings,
   };
+}
+
+// Global audit augmented with multi-hub freshness, lock tampering, and inheritance checks.
+export function auditGlobalRepo(env = process.env) {
+  const base = auditGlobal(env);
+  const loaded = loadGlobalConfig(env);
+  const enabledHubs = (loaded.config.global.hubs || []).filter((h) => h && h.enabled !== false);
+  if (loaded.config.global.installed && !loaded.needsMigration && enabledHubs.length > 0) {
+    const hubCheck = pullHubRules({ scope: 'global', check: true, env });
+    appendHubCheckFindings(hubCheck, base.findings, {
+      configFile: globalConfigPath(env),
+      lockFile: globalHubLockPath(env),
+      syncCmd: 'rulebook hub sync --global',
+    });
+    const errorCount = base.findings.filter((f) => f.severity === 'error').length;
+    const warningCount = base.findings.filter((f) => f.severity === 'warning').length;
+    base.summary = {
+      errors: errorCount,
+      warnings: warningCount,
+      info: base.findings.filter((f) => f.severity === 'info').length,
+    };
+    base.ok = errorCount === 0;
+  }
+  return base;
 }

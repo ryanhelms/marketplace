@@ -5,7 +5,7 @@
   },
   "metadata": {
     "description": "Public multi-harness plugins: agent messaging, session coordination, local LLM routing, MCP App development, Claude Code mod development, plugin scaffolding & Cloudflare deployment, and cross-harness rules management.",
-    "version": "1.15.11"
+    "version": "1.29.0"
   },
   "plugins": [
     {
@@ -41,7 +41,22 @@
     {
       "name": "plugin-forge",
       "source": "./plugins/plugin-forge",
-      "description": "End-to-end plugin development and deployment toolkit for ryanhelms/marketplace: scaffold multi-harness plugins (Claude Code, Codex, Antigravity), add versioned React+Vite Cloudflare static websites built on @ryanhelms/tokens and @ryanhelms/ui, sync shared rules from ryanhelms/plugin-rulebook-hub, bump versions in lockstep, audit readiness, and automate marketplace + Cloudflare deploys on push to main."
+      "description": "End-to-end plugin development and deployment toolkit for ryanhelms/marketplace: scaffold multi-harness plugins (Claude Code, Codex, Antigravity), add versioned React+Vite Cloudflare static websites built on @ryanhelms/tokens, @ryanhelms/ui, and @ryanhelms/docs, sync shared rules from ryanhelms/plugin-site-rulebook-hub, enforce pre-commit docs-sync hooks, bump versions in lockstep, audit readiness, and automate marketplace + Cloudflare deploys on push to main."
+    },
+    {
+      "name": "northstar",
+      "source": "./plugins/northstar",
+      "description": "Autonomous tri-agent (Antigravity, Claude Code, Codex) roadmap and trajectory system backed by GitHub Wikis, Issues, Discussions, Milestones, and Projects v2."
+    },
+    {
+      "name": "harness-detection",
+      "source": "./plugins/harness-detection",
+      "description": "Real-time coding-agent harness discovery, self-evolving 16-harness catalog, live file watchers, atomic ~/.config/harness-detection/ registry, subscriber push triggers, and interactive fleet adoption wizard."
+    },
+    {
+      "name": "harness-spi",
+      "source": "./plugins/harness-spi",
+      "description": "Thin Harness SPI SDK + TCK plugin and SEP-1865 MCP Apps Studio referencing the AI-optimized HTTP framework catalog (MCP -> CLI -> HTTP)."
     },
     {
       "name": "crew",

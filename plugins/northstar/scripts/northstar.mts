@@ -1,0 +1,308 @@
+#!/usr/bin/env node
+// Unified strict TypeScript CLI and MCP stdio entrypoint for Northstar.
+// Runs natively on Node 22.18+ / Node 24+ with zero runtime dependencies.
+
+import fs from 'node:fs';
+import path from 'node:path';
+import { parseRegistryMarkdown } from '../lib/core/registry-codec.mts';
+import { renderSidebar, renderSwarmStatement, renderTrajectoryTemplate } from '../lib/core/renderers.mts';
+import { isWikiProjectionMode } from '../lib/core/storage.mts';
+import {
+  CORE_VERSION,
+  DEFAULT_AUTONOMY_MODE,
+  DEFAULT_PEER_MODE,
+  STANDARD_LABELS,
+  type AutonomyMode,
+  type PeerMode,
+  type RoadmapRegistry,
+  type RoadmapRegistryInput,
+  type WikiProjectionMode,
+  normalizeStep,
+} from '../lib/core/types.mts';
+import { NorthstarRuntimeFacade } from '../lib/runtime/github-adapter.mts';
+import { serveAgentBusExtension } from '../lib/runtime/agent-bus-extension.mts';
+import { serveMcp } from '../lib/runtime/mcp-server.mts';
+
+function parseFlags(argv: readonly string[]): { readonly positionals: string[]; readonly flags: Record<string, string | boolean> } {
+  const positionals: string[] = [];
+  const flags: Record<string, string | boolean> = {};
+  for (let i = 0; i < argv.length; i += 1) {
+    const token = argv[i] ?? '';
+    if (token.startsWith('--')) {
+      const eq = token.indexOf('=');
+      if (eq !== -1) {
+        flags[token.slice(2, eq)] = token.slice(eq + 1);
+      } else {
+        const key = token.slice(2);
+        const next = argv[i + 1];
+        if (next !== undefined && !next.startsWith('--')) {
+          flags[key] = next;
+          i += 1;
+        } else {
+          flags[key] = true;
+        }
+      }
+    } else {
+      positionals.push(token);
+    }
+  }
+  return { positionals, flags };
+}
+
+function loadRegistryFile(filePath: string): RoadmapRegistry {
+  const abs = path.resolve(filePath);
+  const raw = fs.readFileSync(abs, 'utf8');
+  if (abs.endsWith('.json')) {
+    const parsed = JSON.parse(raw) as RoadmapRegistryInput;
+    return {
+      schema_version: parsed.schema_version ?? 1,
+      repo: parsed.repo ?? 'owner/repo',
+      last_run_at: parsed.last_run_at ?? new Date().toISOString(),
+      last_analyzed_sha: parsed.last_analyzed_sha ?? null,
+      autonomy_mode: parsed.autonomy_mode ?? DEFAULT_AUTONOMY_MODE,
+      north_stars: [...(parsed.north_stars ?? [])],
+      steps: (parsed.steps ?? []).map((s) => normalizeStep(s)),
+    };
+  }
+  return parseRegistryMarkdown(raw);
+}
+
+function printHelp(): void {
+  console.log(`northstar v${CORE_VERSION} — Autonomous tri-agent roadmap, trajectory & webhook router
+
+Usage:
+  northstar mcp
+  northstar extension
+  northstar status [--repo <owner/name>] [--repo-path <dir>] [--wiki auto|off]
+  northstar init [--repo <owner/name>] [--repo-path <dir>] [--vision <text>] [--trajectory <Trajectory.md>] [--wiki auto|off] [--enable-wiki] [--open-wiki] [--dry-run] [--no-push]
+  northstar reconcile [--repo <owner/name>] [--repo-path <dir>] [--wiki auto|off] [--dry-run] [--no-push]
+  northstar harvest [--repo <owner/name>] [--repo-path <dir>] [--limit <n>] [--wiki auto|off]
+  northstar validate --file <Roadmap-Registry.md|registry.json>
+  northstar render --file <Roadmap-Registry.md|registry.json> [--out-dir <dir>]
+  northstar sync --file <Roadmap-Registry.md|registry.json> [--trajectory <Trajectory.md>] [--base-revision <sha>] [--wiki auto|off] [--mode full-auto|wiki-auto|review] [--project <num>] [--dry-run] [--no-push]
+  northstar swarm-statement [--repo <owner/name>] [--mode full-auto|wiki-auto|review] [--peer-mode hybrid|bus-only|cli-only] [--focus <text>] [--project <num>] [--json]
+  northstar webhook-route --event <github-event> --file <payload.json> [--delivery-id <uuid>]
+  northstar template <trajectory|sidebar|labels> [--repo <owner/name>]
+`);
+}
+
+async function main(): Promise<void> {
+  const { positionals, flags } = parseFlags(process.argv.slice(2));
+  const cmd = positionals[0];
+  if (!cmd || cmd === 'help' || flags.help) {
+    printHelp();
+    return;
+  }
+
+  if (cmd === 'mcp') {
+    await serveMcp(process.stdin, process.stdout, { defaultCwd: process.cwd() });
+    return;
+  }
+
+  if (cmd === 'extension') {
+    const spoolPath =
+      typeof flags.spool === 'string' ? path.resolve(flags.spool) : process.env.NORTHSTAR_EXTENSION_SPOOL || undefined;
+    await serveAgentBusExtension(process.stdin, process.stdout, { spoolPath });
+    return;
+  }
+
+  const runtime = new NorthstarRuntimeFacade();
+
+  const parseWikiMode = (): WikiProjectionMode | null => {
+    if (flags.wiki === undefined) return 'auto';
+    if (typeof flags.wiki === 'string' && isWikiProjectionMode(flags.wiki)) return flags.wiki;
+    console.error('Error: --wiki must be "auto" or "off"');
+    process.exitCode = 1;
+    return null;
+  };
+
+  if (cmd === 'status') {
+    const wikiMode = parseWikiMode();
+    if (!wikiMode) return;
+    const repoPath = typeof flags['repo-path'] === 'string' ? path.resolve(flags['repo-path']) : process.cwd();
+    const result = runtime.status({
+      repoPath,
+      repo: typeof flags.repo === 'string' ? flags.repo : null,
+      wikiMode,
+    });
+    console.log(JSON.stringify(result, null, 2));
+    if (!result.ok) process.exitCode = 1;
+    return;
+  }
+
+  if (cmd === 'init') {
+    const wikiMode = parseWikiMode();
+    if (!wikiMode) return;
+    if (wikiMode === 'off' && flags['enable-wiki']) {
+      console.error('Error: cannot combine --wiki off with --enable-wiki');
+      process.exitCode = 1;
+      return;
+    }
+    const trajectory =
+      typeof flags.trajectory === 'string' ? fs.readFileSync(path.resolve(flags.trajectory), 'utf8') : undefined;
+    const result = runtime.initRepository({
+      repoPath: typeof flags['repo-path'] === 'string' ? path.resolve(flags['repo-path']) : process.cwd(),
+      repo: typeof flags.repo === 'string' ? flags.repo : null,
+      vision: typeof flags.vision === 'string' ? flags.vision : '',
+      trajectory,
+      wikiMode,
+      enableWiki: Boolean(flags['enable-wiki']),
+      openWiki: Boolean(flags['open-wiki']),
+      dryRun: Boolean(flags['dry-run']),
+      push: !flags['no-push'],
+    });
+    console.log(JSON.stringify(result, null, 2));
+    if (!result.ok) process.exitCode = 1;
+    return;
+  }
+
+  if (cmd === 'reconcile') {
+    const wikiMode = parseWikiMode();
+    if (!wikiMode) return;
+    const result = runtime.reconcileWiki({
+      repoPath: typeof flags['repo-path'] === 'string' ? path.resolve(flags['repo-path']) : process.cwd(),
+      repo: typeof flags.repo === 'string' ? flags.repo : null,
+      wikiMode,
+      dryRun: Boolean(flags['dry-run']),
+      push: !flags['no-push'],
+    });
+    console.log(JSON.stringify(result, null, 2));
+    if (!result.ok) process.exitCode = 1;
+    return;
+  }
+
+  if (cmd === 'harvest') {
+    const wikiMode = parseWikiMode();
+    if (!wikiMode) return;
+    const result = runtime.harvest({
+      repoPath: typeof flags['repo-path'] === 'string' ? path.resolve(flags['repo-path']) : process.cwd(),
+      repo: typeof flags.repo === 'string' ? flags.repo : null,
+      commitLimit: typeof flags.limit === 'string' ? Number.parseInt(flags.limit, 10) : 40,
+      wikiMode,
+    });
+    console.log(JSON.stringify(result, null, 2));
+    if (!result.ok) process.exitCode = 1;
+    return;
+  }
+
+  if (cmd === 'validate') {
+    if (typeof flags.file !== 'string') {
+      console.error('Error: --file <path> is required');
+      process.exitCode = 1;
+      return;
+    }
+    const result = runtime.core.validate(loadRegistryFile(flags.file));
+    console.log(JSON.stringify(result, null, 2));
+    if (!result.ok) process.exitCode = 1;
+    return;
+  }
+
+  if (cmd === 'render') {
+    if (typeof flags.file !== 'string') {
+      console.error('Error: --file <path> is required');
+      process.exitCode = 1;
+      return;
+    }
+    const rendered = runtime.core.renderWikiBundle(loadRegistryFile(flags.file));
+    if (!rendered.ok) {
+      console.error(JSON.stringify(rendered, null, 2));
+      process.exitCode = 1;
+      return;
+    }
+    if (typeof flags['out-dir'] === 'string') {
+      const outDir = path.resolve(flags['out-dir']);
+      fs.mkdirSync(outDir, { recursive: true });
+      for (const [name, content] of Object.entries(rendered.files)) {
+        fs.writeFileSync(path.join(outDir, name), content, 'utf8');
+      }
+      console.log(JSON.stringify({ ok: true, outDir, files: Object.keys(rendered.files) }, null, 2));
+    } else {
+      console.log(rendered.files['Roadmap.md']);
+    }
+    return;
+  }
+
+  if (cmd === 'sync') {
+    const wikiMode = parseWikiMode();
+    if (!wikiMode) return;
+    if (typeof flags.file !== 'string') {
+      console.error('Error: --file <path> is required');
+      process.exitCode = 1;
+      return;
+    }
+    const reg = loadRegistryFile(flags.file);
+    const trajectory =
+      typeof flags.trajectory === 'string' ? fs.readFileSync(path.resolve(flags.trajectory), 'utf8') : undefined;
+    const result = runtime.syncAllSurfaces({
+      repoPath: typeof flags['repo-path'] === 'string' ? path.resolve(flags['repo-path']) : process.cwd(),
+      repo: typeof flags.repo === 'string' ? flags.repo : reg.repo,
+      registry: reg,
+      trajectory,
+      baseRevision: typeof flags['base-revision'] === 'string' ? flags['base-revision'] : null,
+      wikiMode,
+      autonomyMode: (typeof flags.mode === 'string' ? flags.mode : DEFAULT_AUTONOMY_MODE) as AutonomyMode,
+      projectNumber: typeof flags.project === 'string' ? flags.project : null,
+      dryRun: Boolean(flags['dry-run']),
+      push: !flags['no-push'],
+    });
+    console.log(JSON.stringify(result, null, 2));
+    if (!result.ok) process.exitCode = 1;
+    return;
+  }
+
+  if (cmd === 'swarm-statement') {
+    const bundle = runtime.core.buildSwarmBundle({
+      repo: typeof flags.repo === 'string' ? flags.repo : 'auto-detect',
+      autonomyMode: (typeof flags.mode === 'string' ? flags.mode : DEFAULT_AUTONOMY_MODE) as AutonomyMode,
+      peerMode: (typeof flags['peer-mode'] === 'string' ? flags['peer-mode'] : DEFAULT_PEER_MODE) as PeerMode,
+      focusPrompt: typeof flags.focus === 'string' ? flags.focus : undefined,
+      projectNumber: typeof flags.project === 'string' ? flags.project : 'auto',
+    });
+    if (flags.json) console.log(JSON.stringify(bundle, null, 2));
+    else console.log(renderSwarmStatement(bundle.config));
+    return;
+  }
+
+  if (cmd === 'webhook-route') {
+    if (typeof flags.event !== 'string' || typeof flags.file !== 'string') {
+      console.error('Error: --event <name> and --file <payload.json> are required');
+      process.exitCode = 1;
+      return;
+    }
+    const rawBody = fs.readFileSync(path.resolve(flags.file), 'utf8');
+    const payload = JSON.parse(rawBody) as Record<string, unknown>;
+    const decision = await runtime.core.routeWebhook({
+      event: flags.event,
+      deliveryId: typeof flags['delivery-id'] === 'string' ? flags['delivery-id'] : `cli-${Date.now()}`,
+      rawBody,
+      payload,
+    });
+    console.log(JSON.stringify(decision, null, 2));
+    if (!decision.ok) process.exitCode = 1;
+    return;
+  }
+
+  if (cmd === 'template') {
+    const kind = positionals[1];
+    if (kind === 'trajectory') {
+      console.log(renderTrajectoryTemplate({ repo: typeof flags.repo === 'string' ? flags.repo : 'owner/repo' }));
+    } else if (kind === 'sidebar') {
+      console.log(renderSidebar());
+    } else if (kind === 'labels') {
+      console.log(JSON.stringify(STANDARD_LABELS, null, 2));
+    } else {
+      console.error('Unknown template kind. Expected: trajectory | sidebar | labels');
+      process.exitCode = 1;
+    }
+    return;
+  }
+
+  console.error(`Unknown command: ${cmd}`);
+  printHelp();
+  process.exitCode = 1;
+}
+
+main().catch((err: unknown) => {
+  console.error(err instanceof Error ? err.stack || err.message : String(err));
+  process.exitCode = 1;
+});

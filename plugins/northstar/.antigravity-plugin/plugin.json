@@ -1,0 +1,28 @@
+{
+  "$schema": "https://antigravity.google/schemas/v1/plugin.json",
+  "name": "northstar",
+  "displayName": "Northstar",
+  "version": "0.3.0",
+  "description": "Autonomous tri-agent (Antigravity, Claude Code, Codex) roadmap and trajectory system backed by GitHub Wikis, Issues, Discussions, Milestones, and Projects v2.",
+  "author": {
+    "name": "ryanhelms"
+  },
+  "repository": "https://github.com/ryanhelms/northstar",
+  "homepage": "https://northstar.helms.ai",
+  "license": "MIT",
+  "keywords": [
+    "northstar",
+    "roadmap",
+    "trajectory",
+    "swarm",
+    "github-wiki",
+    "claude",
+    "codex",
+    "antigravity"
+  ],
+  "suggestedPrompts": [
+    "Initialize Northstar Trajectory and GitHub labels for this repository",
+    "Run the tri-agent Northstar roadmap swarm in full-auto mode",
+    "Review my Roadmap DAG, maybe-later triggers, and open tri-agent debates"
+  ]
+}

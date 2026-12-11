@@ -1,7 +1,8 @@
 // Zero-dependency strict YAML frontmatter parser and serializer for rulebook.
 
 export const VALID_MODES = ['always', 'glob', 'on-demand', 'manual'];
-export const VALID_HARNESSES = ['claude', 'codex', 'antigravity'];
+export const CORE_HARNESSES = ['claude', 'codex', 'antigravity'];
+export const VALID_HARNESSES = ['claude', 'codex', 'antigravity', 'cursor', 'copilot', 'windsurf'];
 export const ALLOWED_RULE_KEYS = new Set([
   'id',
   'description',
@@ -10,6 +11,7 @@ export const ALLOWED_RULE_KEYS = new Set([
   'harnesses',
   'priority',
   'overrides',
+  'locked',
 ]);
 
 function stripInlineComment(raw) {
@@ -375,7 +377,13 @@ export function validateRuleFrontmatter(data, relPath = '<rule>') {
   if (data.overrides !== undefined) {
     if (typeof data.overrides !== 'string' || !data.overrides.trim()) {
       errors.push(`${relPath}: "overrides" must be a non-empty relative path to a hub rule`);
+    } else if (data.overrides.split(/[\\/]/).includes('..')) {
+      errors.push(`${relPath}: "overrides" path cannot contain ".." traversal segments`);
     }
+  }
+
+  if (data.locked !== undefined && typeof data.locked !== 'boolean') {
+    errors.push(`${relPath}: "locked" must be a boolean (true or false)`);
   }
 
   return { errors, warnings };

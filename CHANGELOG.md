@@ -7,6 +7,188 @@ All notable changes to this project are documented here. Versions follow
 
 ## [Unreleased]
 
+## [1.29.0] - 2026-12-11
+
+### Added
+
+- deploy harness-spi 0.3.0 (#71) (ce1fb82)
+  Vendors harness-spi 0.3.0 (was 0.2.0) from ryanhelms/harness-spi@ccfb227, built, tested and strict-validated by ryanhelms/harness-spi CI (https://github.com/ryanhelms/harness-spi/actions/runs/48771505201).
+
+## [1.28.0] - 2026-12-11
+
+### Added
+
+- deploy harness-spi 0.2.0 (#68) (274fbd5)
+  Vendors harness-spi 0.2.0 (was 0.1.0) from ryanhelms/harness-spi@d0178a3, built, tested and strict-validated by ryanhelms/harness-spi CI (https://github.com/ryanhelms/harness-spi/actions/runs/48769014676).
+
+### Fixed
+
+- deploy harness-detection 0.2.1 (#69) (0c2143d)
+  Vendors harness-detection 0.2.1 (was 0.2.0) from ryanhelms/harness-detection@ef0496a, built, tested and strict-validated by ryanhelms/harness-detection CI (https://github.com/ryanhelms/harness-detection/actions/runs/48769395470).
+- deploy rulebook 0.4.1 (#70) (b911d42)
+  Vendors rulebook 0.4.1 (was 0.4.0) from ryanhelms/rulebook@828ce1c, built, tested and strict-validated by ryanhelms/rulebook CI (https://github.com/ryanhelms/rulebook/actions/runs/48769402977).
+
+## [1.27.1] - 2026-12-11
+
+### Fixed
+
+- deploy mcp-app-developer 0.1.4 (#65) (84d19b5)
+  Vendors mcp-app-developer 0.1.4 (was 0.1.3) from ryanhelms/mcp-app-developer@c5bc101, built, tested and strict-validated by ryanhelms/mcp-app-developer CI (https://github.com/ryanhelms/mcp-app-developer/actions/runs/48766260292).
+
+## [1.27.0] - 2026-12-11
+
+### Added
+
+- deploy harness-detection 0.2.0 (#66) (6b5709c)
+  Vendors harness-detection 0.2.0 (was 0.1.0) from ryanhelms/harness-detection@960980f, built, tested and strict-validated by ryanhelms/harness-detection CI (https://github.com/ryanhelms/harness-detection/actions/runs/48766449271).
+- deploy rulebook 0.4.0 (#67) (114eab8)
+  Vendors rulebook 0.4.0 (was 0.3.0) from ryanhelms/rulebook@0e0a6a2, built, tested and strict-validated by ryanhelms/rulebook CI (https://github.com/ryanhelms/rulebook/actions/runs/48766835831).
+
+## [1.26.0] - 2026-12-11
+
+### Added
+
+- deploy harness-spi 0.1.0 (#64) (1d35ffb)
+  Vendors harness-spi 0.1.0 (was nothing) from ryanhelms/harness-spi@fe58d77, built, tested and strict-validated by ryanhelms/harness-spi CI (https://github.com/ryanhelms/harness-spi/actions/runs/48765532392).
+
+## [1.25.0] - 2026-12-11
+
+### Added
+
+- deploy harness-detection 0.1.0 (#63) (0d82251)
+  Vendors harness-detection 0.1.0 (was nothing) from ryanhelms/harness-detection@9184ee7, built, tested and strict-validated by ryanhelms/harness-detection CI (https://github.com/ryanhelms/harness-detection/actions/runs/48750415877).
+
+## [1.24.2] - 2026-12-11
+
+### Fixed
+
+- deploy agent-bus 2.8.2 (#62) (caa4da9)
+  Vendors agent-bus 2.8.2 (was 2.8.1) from ryanhelms/agent-bus@11de15f, built, tested and strict-validated by ryanhelms/agent-bus CI (https://github.com/ryanhelms/agent-bus/actions/runs/48747316053).
+
+## [1.24.1] - 2026-12-11
+
+### Fixed
+
+- deploy agent-bus 2.8.1 (#61) (c87dd52)
+  Vendors agent-bus 2.8.1 (was 2.8.0) from ryanhelms/agent-bus@24ff127, built, tested and strict-validated by ryanhelms/agent-bus CI (https://github.com/ryanhelms/agent-bus/actions/runs/48740707869).
+
+## [1.24.0] - 2026-12-11
+
+### Added
+
+- deploy agent-bus 2.8.0 (#60) (1449c50)
+  Vendors agent-bus 2.8.0 (was 2.7.0) from ryanhelms/agent-bus@ba87797, built, tested and strict-validated by ryanhelms/agent-bus CI (https://github.com/ryanhelms/agent-bus/actions/runs/48737515245).
+
+## [1.23.0] - 2026-12-11
+
+### Added
+
+- deploy agent-bus 2.7.0 (#59) (1deaf0f)
+  Vendors agent-bus 2.7.0 (was 2.6.1) from ryanhelms/agent-bus@ec4114c, built, tested and strict-validated by ryanhelms/agent-bus CI (https://github.com/ryanhelms/agent-bus/actions/runs/48732331475).
+
+## [1.22.1] - 2026-12-11
+
+### Fixed
+
+- deploy agent-bus 2.6.1 (#58) (df1ee0b)
+  Vendors agent-bus 2.6.1 (was 2.6.0) from ryanhelms/agent-bus@98a3e28, built, tested and strict-validated by ryanhelms/agent-bus CI (https://github.com/ryanhelms/agent-bus/actions/runs/48729498319).
+
+## [1.22.0] - 2026-12-11
+
+### Added
+
+- deploy agent-bus 2.6.0 (#57) (3f94d32)
+  Vendors agent-bus 2.6.0 (was 2.5.2) from ryanhelms/agent-bus@4d68fe4, built, tested and strict-validated by ryanhelms/agent-bus CI (https://github.com/ryanhelms/agent-bus/actions/runs/48725220071).
+
+## [1.21.2] - 2026-12-11
+
+### Fixed
+
+- deploy agent-bus 2.5.2 (#56) (217076b)
+  Vendors agent-bus 2.5.2 (was 2.5.1) from ryanhelms/agent-bus@46d28e8, built, tested and strict-validated by ryanhelms/agent-bus CI (https://github.com/ryanhelms/agent-bus/actions/runs/48721536657).
+
+## [1.21.1] - 2026-12-11
+
+### Fixed
+
+- deploy agent-bus 2.5.1 (#55) (75f3773)
+  Vendors agent-bus 2.5.1 (was 2.5.0) from ryanhelms/agent-bus@9abf7c9, built, tested and strict-validated by ryanhelms/agent-bus CI (https://github.com/ryanhelms/agent-bus/actions/runs/48717760399).
+
+## [1.21.0] - 2026-12-11
+
+### Added
+
+- deploy rulebook 0.3.0 (#52) (2fd91c5)
+  Vendors rulebook 0.3.0 (was 0.2.0) from ryanhelms/rulebook@dc6ea9b, built, tested and strict-validated by ryanhelms/rulebook CI (https://github.com/ryanhelms/rulebook/actions/runs/48713383195).
+
+### Fixed
+
+- deploy plugin-forge 0.4.1 (#54) (caf6a90)
+  Vendors plugin-forge 0.4.1 (was 0.4.0) from ryanhelms/plugin-forge@665d026, built, tested and strict-validated by ryanhelms/plugin-forge CI (https://github.com/ryanhelms/plugin-forge/actions/runs/48716582921).
+
+## [1.20.0] - 2026-12-11
+
+### Added
+
+- deploy agent-bus 2.5.0 (#53) (9343a3b)
+  Vendors agent-bus 2.5.0 (was 2.4.2) from ryanhelms/agent-bus@4b775ad, built, tested and strict-validated by ryanhelms/agent-bus CI (https://github.com/ryanhelms/agent-bus/actions/runs/48714823469).
+
+## [1.19.0] - 2026-12-11
+
+### Added
+
+- deploy northstar 0.3.0 (#51) (20ea2d1)
+  Vendors northstar 0.3.0 (was 0.2.0) from ryanhelms/northstar@ce518a0, built, tested and strict-validated by ryanhelms/northstar CI (https://github.com/ryanhelms/northstar/actions/runs/48712775497).
+
+## [1.18.2] - 2026-12-11
+
+### Fixed
+
+- deploy agent-bus 2.4.2 (#50) (e826b84)
+  Vendors agent-bus 2.4.2 (was 2.4.1) from ryanhelms/agent-bus@410dfc4, built, tested and strict-validated by ryanhelms/agent-bus CI (https://github.com/ryanhelms/agent-bus/actions/runs/48710994856).
+
+## [1.18.1] - 2026-12-11
+
+### Fixed
+
+- deploy agent-bus 2.4.1 (#49) (1809cd9)
+  Vendors agent-bus 2.4.1 (was 2.4.0) from ryanhelms/agent-bus@df25cac, built, tested and strict-validated by ryanhelms/agent-bus CI (https://github.com/ryanhelms/agent-bus/actions/runs/48707736950).
+
+## [1.18.0] - 2026-12-11
+
+### Added
+
+- deploy agent-bus 2.4.0 (#48) (bc5508d)
+  Vendors agent-bus 2.4.0 (was 2.3.12) from ryanhelms/agent-bus@cf8a3dd, built, tested and strict-validated by ryanhelms/agent-bus CI (https://github.com/ryanhelms/agent-bus/actions/runs/48704718317).
+
+## [1.17.0] - 2026-12-11
+
+### Added
+
+- deploy northstar 0.2.0 (#47) (ed887be)
+  Vendors northstar 0.2.0 (was 0.1.0) from ryanhelms/northstar@3a42e3c, built, tested and strict-validated by ryanhelms/northstar CI (https://github.com/ryanhelms/northstar/actions/runs/48701679256).
+
+## [1.16.2] - 2026-12-11
+
+### Fixed
+
+- deploy agent-bus 2.3.12 (#46) (8d068a6)
+  Vendors agent-bus 2.3.12 (was 2.3.11) from ryanhelms/agent-bus@dfb223f, built, tested and strict-validated by ryanhelms/agent-bus CI (https://github.com/ryanhelms/agent-bus/actions/runs/48701417817).
+
+## [1.16.1] - 2026-12-11
+
+### Fixed
+
+- deploy agent-bus 2.3.11 (#45) (482133c)
+  Vendors agent-bus 2.3.11 (was 2.3.10) from ryanhelms/agent-bus@9d6cf64, built, tested and strict-validated by ryanhelms/agent-bus CI (https://github.com/ryanhelms/agent-bus/actions/runs/48699204052).
+
+## [1.16.0] - 2026-12-11
+
+### Added
+
+- deploy northstar 0.1.0 (#40) (5903e59)
+  Vendors northstar 0.1.0 (was nothing) from ryanhelms/northstar@04f8a01, built, tested and strict-validated by ryanhelms/northstar CI (https://github.com/ryanhelms/northstar/actions/runs/48693059386).
+
 ## [1.15.11] - 2026-12-11
 
 ### Fixed

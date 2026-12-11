@@ -42,3 +42,9 @@ sources:
 - **CLI**: `codex plugin marketplace add|list|upgrade|remove` and `/plugins`.
 - **Install cache**: `~/.codex/plugins/cache/$MARKETPLACE/$PLUGIN/$VERSION/`.
 - **Surface caveat**: Supported in ChatGPT web/desktop/mobile, Codex desktop app, and Codex CLI; **not supported in the Codex IDE extension**.
+
+## Local Development & Debugging Caveats
+
+- **No `--plugin-dir` / live-directory plugin loader**: Codex has no single-session flag to load an uninstalled plugin folder directly.
+- **Local marketplace copies to cache**: Official local testing uses `$REPO_ROOT/.agents/plugins/marketplace.json` (or `~/.agents/plugins/marketplace.json`) + `codex plugin marketplace add <dir>` + `codex plugin add <plugin>@<marketplace>`. Codex **copies** the plugin into `~/.codex/plugins/cache/$MARKETPLACE/$PLUGIN/$VERSION/` (and copies `.git/` if `source.path` is `"./"` at a repo root), so edits require reinstalling and starting a new session.
+- **Zero-install live MCP & clean staging**: Pass `-c 'mcp_servers.<name>.command=...' -c 'mcp_servers.<name>.args=[...]'` plus `<PLUGIN>_PLUGIN_ROOT=<repo>` to test MCP servers live from disk without installing. When testing the full `.codex-plugin/` + `skills/` bundle, stage only runtime files (e.g., `vendor.json` `output`, excluding `.git/`) into a temporary local marketplace and keep `<PLUGIN>_PLUGIN_ROOT` pointed at the source checkout.

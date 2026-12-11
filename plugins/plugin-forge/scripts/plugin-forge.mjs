@@ -52,7 +52,7 @@ function usage() {
       '  plugin-forge setup-github [--repo <dir>] [--mode auto|dispatch|local|env] [--force] [--include-vendor|--no-vendor] [--no-wait] [--dry-run]',
       '  plugin-forge bump <patch|minor|major|X.Y.Z> [--repo <dir>] [--note <text>] [--dry-run]',
       '  plugin-forge audit [--repo <dir>] [--validate] [--check-secrets]',
-      '  plugin-forge sync-rules [--repo <dir>] [--check] [--fetch]',
+      '  plugin-forge sync-rules [--repo <dir>] [--check] [--fetch] [--migrate]',
       '  plugin-forge sync-deps [--repo <dir>] [--dirs ".,site"] [--dry-run]',
       '  plugin-forge init-docs [--repo <dir>] [--name <slug>] [--domain <host>] [--overwrite] [--dry-run]',
       '  plugin-forge check-docs [--repo <dir>] [--docs-root <path>]',
@@ -165,6 +165,7 @@ if (!cmd || cmd === 'help' || cmd === '--help') {
       repoDir: flags.repo || positionals[0] || process.cwd(),
       check: Boolean(flags.check),
       fetch: Boolean(flags.fetch),
+      migrate: Boolean(flags.migrate),
     }),
   );
 } else if (cmd === 'sync-deps') {

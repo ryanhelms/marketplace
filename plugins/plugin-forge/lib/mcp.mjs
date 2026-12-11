@@ -14,7 +14,7 @@ export const TOOLS = [
   {
     name: 'forge_init_plugin',
     description:
-      'Scaffold a new multi-harness plugin repository (Claude Code, Codex, Antigravity) with vendor.json, self-contained local GitHub deploy workflows, a versioned React+Vite Cloudflare static website built on @ryanhelms/tokens and @ryanhelms/ui, repo-specific deploy.config.json, and preinstalled rulebook synced to ryanhelms/plugin-rulebook-hub.',
+      'Scaffold a new multi-harness plugin repository (Claude Code, Codex, Antigravity) with vendor.json, canonical OKF 0.2 docs/, tracked .githooks/pre-commit docs-sync hook, self-contained local GitHub deploy workflows, a versioned React+Vite Cloudflare static website built on @ryanhelms/tokens, @ryanhelms/ui, and @ryanhelms/docs, repo-specific deploy.config.json, and preinstalled rulebook synced to ryanhelms/plugin-site-rulebook-hub.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -25,7 +25,7 @@ export const TOOLS = [
         author: { type: 'string', description: 'GitHub owner/author (default: ryanhelms).' },
         custom_domain: { type: 'string', description: 'Optional Cloudflare custom domain (e.g. my-plugin.helms.ai).' },
         with_site: { type: 'boolean', description: 'Include React+Vite Cloudflare static website at site/ (default: true).' },
-        with_rulebook: { type: 'boolean', description: 'Preinstall rulebook subscribed to plugin-rulebook-hub (default: true).' },
+        with_rulebook: { type: 'boolean', description: 'Preinstall rulebook subscribed to plugin-site-rulebook-hub (default: true).' },
         dry_run: { type: 'boolean', description: 'Preview files without writing.' },
       },
       required: ['target_dir', 'name'],
@@ -34,7 +34,7 @@ export const TOOLS = [
   {
     name: 'forge_add_site',
     description:
-      'Add a self-contained, versioned React+Vite Cloudflare Workers Static Assets website (site/) built on @ryanhelms/tokens and @ryanhelms/ui to an existing plugin repository, automatically configuring deploy.config.json, wrangler.jsonc, plugin.site.json, local GitHub workflows, and synced rulebook.',
+      'Add a self-contained, versioned React+Vite Cloudflare Workers Static Assets website (site/) built on @ryanhelms/tokens, @ryanhelms/ui, and @ryanhelms/docs to an existing plugin repository, installing .githooks/pre-commit and automatically configuring deploy.config.json, wrangler.jsonc, plugin.site.json, local GitHub workflows, and synced rulebook.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -42,7 +42,7 @@ export const TOOLS = [
         custom_domain: { type: 'string', description: 'Optional Cloudflare custom domain (e.g. rulebook.helms.ai).' },
         worker_name: { type: 'string', description: 'Optional Cloudflare Worker name override.' },
         overwrite: { type: 'boolean', description: 'Overwrite existing site files (default: false).' },
-        with_rulebook: { type: 'boolean', description: 'Subscribe/sync plugin-rulebook-hub rules (default: true).' },
+        with_rulebook: { type: 'boolean', description: 'Subscribe/sync plugin-site-rulebook-hub rules (default: true).' },
         dry_run: { type: 'boolean', description: 'Preview without writing.' },
       },
     },
@@ -127,20 +127,24 @@ export const TOOLS = [
   {
     name: 'forge_sync_rules',
     description:
-      'Check or synchronize canonical .rules/ projections (and optionally fetch updates from ryanhelms/plugin-rulebook-hub).',
+      'Check or synchronize canonical .rules/ projections across 1-to-many subscribed/inherited Rulebook v3 hubs (optionally migrating legacy v1/v2 configs to v3 and fetching upstream updates).',
     inputSchema: {
       type: 'object',
       properties: {
         repo_dir: { type: 'string', description: 'Repository directory (defaults to cwd).' },
         check: { type: 'boolean', description: 'Check drift without writing files.' },
-        fetch: { type: 'boolean', description: 'Fetch latest upstream commits from plugin-rulebook-hub before syncing.' },
+        fetch: { type: 'boolean', description: 'Fetch latest upstream commits across all subscribed/inherited hubs before syncing.' },
+        migrate: {
+          type: 'boolean',
+          description: 'Migrate legacy v1/v2 .rules/config.json, .rules/local.json, and hub-lock.json to Rulebook v3 (hubs[]) and refresh embedded .rules/sync.mjs before syncing.',
+        },
       },
     },
   },
   {
     name: 'forge_sync_deps',
     description:
-      'Check or update @ryanhelms/* org npm dependencies (@ryanhelms/tokens, @ryanhelms/ui, @ryanhelms/okf, @ryanhelms/mcp-kit) in package.json and site/package.json to their latest GitHub Packages versions.',
+      'Check or update @ryanhelms/* org npm dependencies (@ryanhelms/tokens, @ryanhelms/ui, @ryanhelms/docs, @ryanhelms/okf, @ryanhelms/mcp-kit) in package.json and site/package.json to their latest GitHub Packages versions.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -264,6 +268,7 @@ export function executeTool(name, args = {}) {
         repoDir: cwd,
         check: Boolean(args.check),
         fetch: Boolean(args.fetch),
+        migrate: Boolean(args.migrate),
       });
     case 'forge_sync_deps':
       return syncDeps({

@@ -1,0 +1,611 @@
+// Zero-dependency strict TypeScript stdio JSON-RPC 2.0 MCP server for Northstar.
+// Exposes northstar_* tools (including northstar_webhook_route) and canonical resources
+// across Claude Code, OpenAI Codex, and Google Antigravity.
+
+import fs from 'node:fs';
+import path from 'node:path';
+import type { Readable, Writable } from 'node:stream';
+import { analyzeGraph } from '../core/dag.mts';
+import { parseRegistryMarkdown } from '../core/registry-codec.mts';
+import { renderSwarmStatement, renderTrajectoryTemplate } from '../core/renderers.mts';
+import {
+  AUTONOMY_MODES,
+  CORE_VERSION,
+  DEFAULT_AUTONOMY_MODE,
+  DEFAULT_PEER_MODE,
+  DEFAULT_PROMOTE_TIERS,
+  PEER_MODES,
+  STANDARD_LABELS,
+  WIKI_PROJECTION_MODES,
+  nextStepId,
+  normalizeStep,
+  type AutonomyMode,
+  type MergeDelta,
+  type NorthStarObjective,
+  type PeerMode,
+  type ProposalInput,
+  type RoadmapRegistry,
+  type RoadmapRegistryInput,
+  type RoadmapStepInput,
+  type StepTier,
+  type WikiProjectionMode,
+} from '../core/types.mts';
+import { DEFAULT_WEBHOOK_RULES } from '../core/webhook-router.mts';
+import { NorthstarRuntimeFacade, detectRepo } from './github-adapter.mts';
+
+const MAX_FRAME_BYTES = 4 * 1024 * 1024;
+const PROTOCOL_VERSIONS = ['2025-11-25', '2025-06-18', '2025-03-26', '2024-11-05'] as const;
+
+interface JsonSchemaProperty {
+  readonly type: 'string' | 'boolean' | 'number' | 'array' | 'object';
+  readonly description?: string;
+  readonly enum?: readonly string[];
+}
+
+interface JsonSchemaObject {
+  readonly type: 'object';
+  readonly additionalProperties: false;
+  readonly properties: Readonly<Record<string, JsonSchemaProperty>>;
+  readonly required?: readonly string[];
+}
+
+interface ToolDescriptor {
+  readonly name: string;
+  readonly description: string;
+  readonly inputSchema: JsonSchemaObject;
+  readonly handler: (args: Record<string, unknown>) => Promise<unknown> | unknown;
+}
+
+function validateArgs(schema: JsonSchemaObject, args: unknown): asserts args is Record<string, unknown> {
+  if (args === null || typeof args !== 'object' || Array.isArray(args)) {
+    throw new Error('Tool arguments must be an object');
+  }
+  const rec = args as Record<string, unknown>;
+  for (const key of schema.required ?? []) {
+    if (rec[key] === undefined) throw new Error(`Missing required argument "${key}"`);
+  }
+  if (schema.additionalProperties === false) {
+    for (const key of Object.keys(rec)) {
+      if (!Object.prototype.hasOwnProperty.call(schema.properties, key)) {
+        throw new Error(`Unknown argument "${key}"`);
+      }
+    }
+  }
+  for (const [key, val] of Object.entries(rec)) {
+    if (val === undefined) continue;
+    const def = schema.properties[key];
+    if (!def) continue;
+    if (def.type === 'string') {
+      if (typeof val !== 'string') throw new Error(`Argument "${key}" must be a string`);
+      if (def.enum && !def.enum.includes(val)) {
+        throw new Error(`Argument "${key}" must be one of: ${def.enum.join(', ')}`);
+      }
+    } else if (def.type === 'boolean') {
+      if (typeof val !== 'boolean') throw new Error(`Argument "${key}" must be a boolean`);
+    } else if (def.type === 'number') {
+      if (typeof val !== 'number' || Number.isNaN(val)) throw new Error(`Argument "${key}" must be a number`);
+    } else if (def.type === 'array') {
+      if (!Array.isArray(val)) throw new Error(`Argument "${key}" must be an array`);
+    } else if (def.type === 'object') {
+      if (val === null || typeof val !== 'object' || Array.isArray(val)) {
+        throw new Error(`Argument "${key}" must be an object`);
+      }
+    }
+  }
+}
+
+function loadRegistryInput(args: Record<string, unknown>, runtime: NorthstarRuntimeFacade, defaultCwd: string): RoadmapRegistry {
+  if (args.registry && typeof args.registry === 'object') {
+    const raw = args.registry as RoadmapRegistryInput;
+    return {
+      schema_version: raw.schema_version ?? 1,
+      repo: raw.repo ?? 'owner/repo',
+      last_run_at: raw.last_run_at ?? new Date().toISOString(),
+      last_analyzed_sha: raw.last_analyzed_sha ?? null,
+      autonomy_mode: raw.autonomy_mode ?? DEFAULT_AUTONOMY_MODE,
+      north_stars: [...(raw.north_stars ?? [])],
+      steps: (raw.steps ?? []).map((s) => normalizeStep(s)),
+    };
+  }
+  if (typeof args.registry_markdown === 'string') {
+    return parseRegistryMarkdown(args.registry_markdown);
+  }
+  if (typeof args.registry_path === 'string') {
+    const abs = path.resolve(defaultCwd, args.registry_path);
+    const raw = fs.readFileSync(abs, 'utf8');
+    if (abs.endsWith('.json')) {
+      const parsed = JSON.parse(raw) as RoadmapRegistryInput;
+      return loadRegistryInput({ registry: parsed }, runtime, defaultCwd);
+    }
+    return parseRegistryMarkdown(raw);
+  }
+  const repoPath = typeof args.repo_path === 'string' ? path.resolve(args.repo_path) : defaultCwd;
+  const loaded = runtime.loadCanonicalRegistry({
+    repoPath,
+    repo: typeof args.repo === 'string' ? args.repo : null,
+    wikiMode: (args.wiki as WikiProjectionMode | undefined) ?? 'auto',
+    dryRun: Boolean(args.dry_run),
+  });
+  return loaded.registry;
+}
+
+function buildResources() {
+  return [
+    {
+      uri: 'northstar://templates/trajectory',
+      name: 'Canonical Trajectory.md Template',
+      description: 'Standard human-owned GitHub Wiki Trajectory.md template with North Stars, Non-Goals, Horizons, and Decision Triggers.',
+      mimeType: 'text/markdown',
+      read: () => renderTrajectoryTemplate(),
+    },
+    {
+      uri: 'northstar://templates/swarm-statement',
+      name: 'Default Tri-Agent Swarm Statement',
+      description: 'Ready-to-run Antigravity /swarm statement orchestrating Claude Code, Codex, and Antigravity in full-auto hybrid mode.',
+      mimeType: 'text/markdown',
+      read: () => renderSwarmStatement(),
+    },
+    {
+      uri: 'northstar://taxonomy/labels',
+      name: 'Standardized Northstar Label Taxonomy',
+      description: 'JSON catalog of standard GitHub labels (tiers, horizons, statuses, structural markers) used across every Northstar repo.',
+      mimeType: 'application/json',
+      read: () => JSON.stringify(STANDARD_LABELS, null, 2),
+    },
+    {
+      uri: 'northstar://architecture/webhook-rules',
+      name: 'Event-Driven Webhook Routing Rules',
+      description: 'Ordered EIP Content-Based Router rule table mapping GitHub Webhooks to fast-path GitHub sync, agent-bus rooms, and tri-agent swarms.',
+      mimeType: 'application/json',
+      read: () => JSON.stringify(DEFAULT_WEBHOOK_RULES.map((r) => r.name), null, 2),
+    },
+  ];
+}
+
+function buildToolDefinitions(runtime: NorthstarRuntimeFacade, defaultCwd: string): ToolDescriptor[] {
+  const repoPathProp: JsonSchemaProperty = {
+    type: 'string',
+    description: 'Path to the local git repository (defaults to current working directory).',
+  };
+  const repoProp: JsonSchemaProperty = {
+    type: 'string',
+    description: 'Explicit GitHub repo slug "owner/name" (optional; auto-detected via gh CLI).',
+  };
+
+  return [
+    {
+      name: 'northstar_status',
+      description:
+        'Inspect Northstar readiness for a repository: detected GitHub repo, canonical refs/heads/northstar-roadmap storage, Wiki projection status, Discussions availability, installed CLIs (gh, claude, codex, agent-bus), and current North Star scorecard.',
+      inputSchema: {
+        type: 'object',
+        additionalProperties: false,
+        properties: {
+          repo_path: repoPathProp,
+          repo: repoProp,
+          wiki: { type: 'string', enum: WIKI_PROJECTION_MODES, description: 'Wiki projection probe mode ("auto" or "off").' },
+        },
+      },
+      handler: (a) =>
+        runtime.status({
+          repoPath: typeof a.repo_path === 'string' ? path.resolve(a.repo_path) : defaultCwd,
+          repo: typeof a.repo === 'string' ? a.repo : null,
+          wikiMode: (a.wiki as WikiProjectionMode | undefined) ?? 'auto',
+        }),
+    },
+    {
+      name: 'northstar_init',
+      description:
+        'Zero-click day-0 bootstrap for Northstar: creates canonical orphan branch refs/heads/northstar-roadmap (importing any legacy Wiki), bootstraps standard GitHub labels, optionally enables Wiki via REST, and projects onto GitHub Wiki when ready.',
+      inputSchema: {
+        type: 'object',
+        additionalProperties: false,
+        properties: {
+          repo_path: repoPathProp,
+          repo: repoProp,
+          vision: { type: 'string', description: 'Optional initial Ultimate Vision paragraph for Trajectory.md.' },
+          north_stars: { type: 'array', description: 'Optional list of { id, title, outcome } North Star objectives.' },
+          non_goals: { type: 'array', description: 'Optional list of explicit Non-Goal strings.' },
+          wiki: { type: 'string', enum: WIKI_PROJECTION_MODES, description: 'Wiki projection mode ("auto" default, or "off").' },
+          enable_wiki: { type: 'boolean', description: 'Attempt to enable repository Wiki via GitHub API when disabled (requires Administration: write).' },
+          dry_run: { type: 'boolean', description: 'Preview without mutating GitHub or pushing branches/wiki.' },
+          push: { type: 'boolean', description: 'Commit and push canonical branch and Wiki projection (default true).' },
+          push_wiki: { type: 'boolean', description: 'Deprecated alias for push (default true).' },
+        },
+      },
+      handler: (a) =>
+        runtime.initRepository({
+          repoPath: typeof a.repo_path === 'string' ? path.resolve(a.repo_path) : defaultCwd,
+          repo: typeof a.repo === 'string' ? a.repo : null,
+          vision: typeof a.vision === 'string' ? a.vision : '',
+          northStars: Array.isArray(a.north_stars) ? (a.north_stars as NorthStarObjective[]) : undefined,
+          nonGoals: Array.isArray(a.non_goals) ? (a.non_goals as string[]) : undefined,
+          wikiMode: (a.wiki as WikiProjectionMode | undefined) ?? 'auto',
+          enableWiki: Boolean(a.enable_wiki),
+          dryRun: Boolean(a.dry_run),
+          push: a.push !== false && a.push_wiki !== false,
+        }),
+    },
+    {
+      name: 'northstar_reconcile',
+      description:
+        'Idempotently reconcile canonical refs/heads/northstar-roadmap with GitHub Wiki: imports unilateral human /wiki/Trajectory edits into the branch and projects managed pages to /wiki/* while preserving Home.md and reporting drift or conflicts.',
+      inputSchema: {
+        type: 'object',
+        additionalProperties: false,
+        properties: {
+          repo_path: repoPathProp,
+          repo: repoProp,
+          wiki: { type: 'string', enum: WIKI_PROJECTION_MODES, description: 'Wiki projection mode ("auto" default, or "off").' },
+          dry_run: { type: 'boolean', description: 'Preview reconciliation without pushing commits.' },
+          push: { type: 'boolean', description: 'Push branch imports and Wiki projection commits (default true).' },
+        },
+      },
+      handler: (a) =>
+        runtime.reconcileWiki({
+          repoPath: typeof a.repo_path === 'string' ? path.resolve(a.repo_path) : defaultCwd,
+          repo: typeof a.repo === 'string' ? a.repo : null,
+          wikiMode: (a.wiki as WikiProjectionMode | undefined) ?? 'auto',
+          dryRun: Boolean(a.dry_run),
+          push: a.push !== false,
+        }),
+    },
+    {
+      name: 'northstar_harvest',
+      description:
+        'Harvest the full Reality Dossier for a tri-agent roadmap swarm: Wiki Trajectory & Registry, git commits since last run, PRs, Releases, Issues with two-way human-pin reconciliation, Milestones, Discussions + reactions, and Projects v2.',
+      inputSchema: {
+        type: 'object',
+        additionalProperties: false,
+        properties: {
+          repo_path: repoPathProp,
+          repo: repoProp,
+          commit_limit: { type: 'number', description: 'Maximum commits since last run (default 40).' },
+        },
+      },
+      handler: (a) =>
+        runtime.harvest({
+          repoPath: typeof a.repo_path === 'string' ? path.resolve(a.repo_path) : defaultCwd,
+          repo: typeof a.repo === 'string' ? a.repo : null,
+          commitLimit: typeof a.commit_limit === 'number' ? a.commit_limit : 40,
+        }),
+    },
+    {
+      name: 'northstar_validate',
+      description:
+        'Run the Chain of Responsibility validation pipeline: schema compliance, lowercase rm-NNN IDs, referential integrity, acyclic DAG check, critical path computation, and public secret/path hygiene.',
+      inputSchema: {
+        type: 'object',
+        additionalProperties: false,
+        properties: {
+          repo_path: repoPathProp,
+          repo: repoProp,
+          registry: { type: 'object' },
+          registry_markdown: { type: 'string' },
+          registry_path: { type: 'string' },
+        },
+      },
+      handler: (a) => {
+        const reg = loadRegistryInput(a, runtime, defaultCwd);
+        return runtime.core.validate(reg);
+      },
+    },
+    {
+      name: 'northstar_render',
+      description:
+        'Deterministically render Roadmap.md (Mermaid DAG, Quadrant Matrix, Scorecard, Metadata Cards), Roadmap-Registry.md, Roadmap-Ideas.md, Roadmap-Log.md, and _Sidebar.md.',
+      inputSchema: {
+        type: 'object',
+        additionalProperties: false,
+        properties: {
+          repo_path: repoPathProp,
+          repo: repoProp,
+          registry: { type: 'object' },
+          registry_markdown: { type: 'string' },
+          registry_path: { type: 'string' },
+          delta: { type: 'object' },
+          drift_notes: { type: 'array' },
+          trajectory_proposals: { type: 'array' },
+          questions: { type: 'array' },
+          transport: { type: 'string' },
+        },
+      },
+      handler: (a) => {
+        const reg = loadRegistryInput(a, runtime, defaultCwd);
+        return runtime.core.renderWikiBundle(reg, {
+          delta: (a.delta as Partial<MergeDelta> | undefined) ?? undefined,
+          driftNotes: Array.isArray(a.drift_notes) ? (a.drift_notes as string[]) : undefined,
+          trajectoryProposals: Array.isArray(a.trajectory_proposals) ? (a.trajectory_proposals as string[]) : undefined,
+          questions: Array.isArray(a.questions) ? (a.questions as string[]) : undefined,
+          transport: typeof a.transport === 'string' ? a.transport : undefined,
+        });
+      },
+    },
+    {
+      name: 'northstar_merge',
+      description:
+        'EIP Proposal Aggregator: deterministically merge tri-agent Round 1/Round 2 proposals & votes into a Roadmap-Registry while honoring human_pin: true, recording majority Non-Goal rejections in DeadLetterChannel, and validating DAG acyclicity.',
+      inputSchema: {
+        type: 'object',
+        additionalProperties: false,
+        properties: {
+          repo_path: repoPathProp,
+          repo: repoProp,
+          registry: { type: 'object' },
+          proposals: { type: 'array' },
+        },
+        required: ['proposals'],
+      },
+      handler: (a) => {
+        const base = loadRegistryInput(a, runtime, defaultCwd);
+        const merged = runtime.core.merge(base, a.proposals as ProposalInput[]);
+        return { ok: merged.validation.ok, ...merged, analysis: analyzeGraph(merged.registry) };
+      },
+    },
+    {
+      name: 'northstar_step_upsert',
+      description:
+        'Add or update a single roadmap step (pinning with human_pin: true by default), re-validate the DAG, and optionally publish across all GitHub surfaces.',
+      inputSchema: {
+        type: 'object',
+        additionalProperties: false,
+        properties: {
+          repo_path: repoPathProp,
+          repo: repoProp,
+          registry: { type: 'object' },
+          step: { type: 'object' },
+          human_pin: { type: 'boolean' },
+          sync: { type: 'boolean' },
+          autonomy_mode: { type: 'string', enum: AUTONOMY_MODES },
+        },
+        required: ['step'],
+      },
+      handler: (a) => {
+        const reg = loadRegistryInput(a, runtime, defaultCwd);
+        const stepIn = a.step as RoadmapStepInput;
+        const idx = stepIn.id ? reg.steps.findIndex((s) => s.id === stepIn.id) : -1;
+        const pin = a.human_pin !== undefined ? Boolean(a.human_pin) : true;
+        const today = new Date().toISOString().slice(0, 10);
+        let step;
+        if (idx >= 0) {
+          const prev = reg.steps[idx]!;
+          step = normalizeStep({ ...prev, ...stepIn, human_pin: pin, updated_at: today });
+          reg.steps[idx] = step;
+        } else {
+          step = normalizeStep({ ...stepIn, id: stepIn.id || nextStepId(reg.steps), human_pin: pin, updated_at: today });
+          reg.steps.push(step);
+        }
+        const val = runtime.core.validate(reg);
+        if (!val.ok) return { ...val, ok: false, step };
+        if (a.sync) {
+          return runtime.syncAllSurfaces({
+            repoPath: typeof a.repo_path === 'string' ? path.resolve(a.repo_path) : defaultCwd,
+            repo: typeof a.repo === 'string' ? a.repo : reg.repo,
+            registry: reg,
+            autonomyMode: (a.autonomy_mode as AutonomyMode | undefined) ?? DEFAULT_AUTONOMY_MODE,
+          });
+        }
+        return { ...val, ok: true, step, registry: reg };
+      },
+    },
+    {
+      name: 'northstar_sync',
+      description:
+        'Validate, secret-scrub, plan declarative SyncCommands, and publish across GitHub Wiki, Labels, Milestones, idempotent Issues, Discussions, and Projects v2. Defaults to full-auto mode.',
+      inputSchema: {
+        type: 'object',
+        additionalProperties: false,
+        properties: {
+          repo_path: repoPathProp,
+          repo: repoProp,
+          registry: { type: 'object' },
+          registry_markdown: { type: 'string' },
+          base_revision: { type: 'string', description: 'Expected canonical refs/heads/northstar-roadmap commit SHA for optimistic concurrency.' },
+          wiki: { type: 'string', enum: WIKI_PROJECTION_MODES, description: 'Wiki projection mode ("auto" default, or "off").' },
+          autonomy_mode: { type: 'string', enum: AUTONOMY_MODES },
+          promote_tiers: { type: 'array' },
+          use_discussions: { type: 'boolean' },
+          project_number: { type: 'string' },
+          delta: { type: 'object' },
+          drift_notes: { type: 'array' },
+          trajectory_proposals: { type: 'array' },
+          questions: { type: 'array' },
+          transport: { type: 'string' },
+          focus: { type: 'string' },
+          notes: { type: 'string' },
+          dry_run: { type: 'boolean' },
+          push: { type: 'boolean' },
+        },
+      },
+      handler: (a) => {
+        const reg = loadRegistryInput(a, runtime, defaultCwd);
+        return runtime.syncAllSurfaces({
+          repoPath: typeof a.repo_path === 'string' ? path.resolve(a.repo_path) : defaultCwd,
+          repo: typeof a.repo === 'string' ? a.repo : reg.repo,
+          registry: reg,
+          baseRevision: typeof a.base_revision === 'string' ? a.base_revision : null,
+          wikiMode: (a.wiki as WikiProjectionMode | undefined) ?? 'auto',
+          autonomyMode: (a.autonomy_mode as AutonomyMode | undefined) ?? DEFAULT_AUTONOMY_MODE,
+          promoteTiers: Array.isArray(a.promote_tiers) ? (a.promote_tiers as StepTier[]) : DEFAULT_PROMOTE_TIERS,
+          useDiscussions: a.use_discussions !== false,
+          projectNumber: typeof a.project_number === 'string' ? a.project_number : null,
+          delta: (a.delta as Partial<MergeDelta> | undefined) ?? undefined,
+          driftNotes: Array.isArray(a.drift_notes) ? (a.drift_notes as string[]) : undefined,
+          trajectoryProposals: Array.isArray(a.trajectory_proposals) ? (a.trajectory_proposals as string[]) : undefined,
+          questions: Array.isArray(a.questions) ? (a.questions as string[]) : undefined,
+          transport: typeof a.transport === 'string' ? a.transport : undefined,
+          focus: typeof a.focus === 'string' ? a.focus : undefined,
+          notes: typeof a.notes === 'string' ? a.notes : undefined,
+          dryRun: Boolean(a.dry_run),
+          push: a.push !== false,
+        });
+      },
+    },
+    {
+      name: 'northstar_swarm_statement',
+      description:
+        'Generate a ready-to-run Antigravity /swarm statement and Round 1 / Round 2 prompts for Claude Code, Codex, and Antigravity tailored to the target repo.',
+      inputSchema: {
+        type: 'object',
+        additionalProperties: false,
+        properties: {
+          repo_path: repoPathProp,
+          repo: repoProp,
+          autonomy_mode: { type: 'string', enum: AUTONOMY_MODES },
+          peer_mode: { type: 'string', enum: PEER_MODES },
+          focus_prompt: { type: 'string' },
+          promote_tiers: { type: 'array' },
+          use_discussions: { type: 'boolean' },
+          project_number: { type: 'string' },
+        },
+      },
+      handler: (a) => {
+        let resolvedRepo = typeof a.repo === 'string' ? a.repo : null;
+        if (!resolvedRepo) {
+          const detected = detectRepo(typeof a.repo_path === 'string' ? path.resolve(a.repo_path) : defaultCwd);
+          if (detected.ok) resolvedRepo = detected.repo;
+        }
+        return runtime.core.buildSwarmBundle({
+          repo: resolvedRepo ?? 'auto-detect',
+          autonomyMode: (a.autonomy_mode as AutonomyMode | undefined) ?? DEFAULT_AUTONOMY_MODE,
+          peerMode: (a.peer_mode as PeerMode | undefined) ?? DEFAULT_PEER_MODE,
+          focusPrompt: typeof a.focus_prompt === 'string' ? a.focus_prompt : undefined,
+          promoteTiers: Array.isArray(a.promote_tiers) ? (a.promote_tiers as StepTier[]) : undefined,
+          useDiscussions: a.use_discussions !== false,
+          projectNumber: typeof a.project_number === 'string' ? a.project_number : 'auto',
+        });
+      },
+    },
+    {
+      name: 'northstar_webhook_route',
+      description:
+        'Process an incoming GitHub Webhook event through the EIP Content-Based Webhook Router (HMAC check, delivery deduplication, anti-loop filter, and multi-target Recipient List dispatch plan to agents, agent-bus, or fast-path GitHub sync).',
+      inputSchema: {
+        type: 'object',
+        additionalProperties: false,
+        properties: {
+          event: { type: 'string', description: 'GitHub X-GitHub-Event name (e.g. gollum, issues, issue_comment, pull_request, release, discussion).' },
+          delivery_id: { type: 'string', description: 'Unique X-GitHub-Delivery UUID for idempotent deduplication.' },
+          payload: { type: 'object', description: 'Parsed GitHub webhook JSON payload.' },
+          signature256: { type: 'string', description: 'Optional X-Hub-Signature-256 header when webhookSecret is configured.' },
+        },
+        required: ['event', 'payload'],
+      },
+      handler: async (a) => {
+        const payload = a.payload as Record<string, unknown>;
+        return runtime.core.routeWebhook({
+          event: String(a.event),
+          deliveryId: typeof a.delivery_id === 'string' ? a.delivery_id : `mcp-${Date.now()}`,
+          signature256: typeof a.signature256 === 'string' ? a.signature256 : null,
+          rawBody: JSON.stringify(payload),
+          payload,
+        });
+      },
+    },
+  ];
+}
+
+export async function handleRpc(
+  request: { readonly jsonrpc?: string; readonly id?: string | number | null; readonly method?: string; readonly params?: Record<string, unknown> } | null | undefined,
+  options: { readonly defaultCwd?: string | undefined; readonly runtime?: NorthstarRuntimeFacade | undefined } = {},
+) {
+  const { method, id, params = {} } = request ?? {};
+  if (id === undefined) return null;
+
+  const ok = (result: unknown) => ({ jsonrpc: '2.0' as const, id, result });
+  const err = (code: number, message: string) => ({ jsonrpc: '2.0' as const, id, error: { code, message } });
+
+  if (request?.jsonrpc !== '2.0') return err(-32600, 'Invalid JSON-RPC request');
+
+  if (method === 'initialize') {
+    const requested = typeof params.protocolVersion === 'string' ? params.protocolVersion : '';
+    const version = (PROTOCOL_VERSIONS as readonly string[]).includes(requested) ? requested : PROTOCOL_VERSIONS[0];
+    return ok({
+      protocolVersion: version,
+      capabilities: { tools: {}, resources: {} },
+      serverInfo: { name: 'northstar', version: CORE_VERSION },
+    });
+  }
+
+  if (method === 'ping') return ok({});
+
+  const resources = buildResources();
+  if (method === 'resources/list') {
+    return ok({
+      resources: resources.map(({ uri, name, description, mimeType }) => ({ uri, name, description, mimeType })),
+    });
+  }
+  if (method === 'resources/templates/list') return ok({ resourceTemplates: [] });
+  if (method === 'resources/read') {
+    const found = resources.find((r) => r.uri === params.uri);
+    if (!found) return err(-32002, `Unknown northstar resource: ${String(params.uri)}`);
+    return ok({ contents: [{ uri: found.uri, mimeType: found.mimeType, text: found.read() }] });
+  }
+
+  const runtime = options.runtime ?? new NorthstarRuntimeFacade();
+  const tools = buildToolDefinitions(runtime, options.defaultCwd ?? process.cwd());
+
+  if (method === 'tools/list') {
+    return ok({ tools: tools.map(({ name, description, inputSchema }) => ({ name, description, inputSchema })) });
+  }
+
+  if (method !== 'tools/call') return err(-32601, `Unknown MCP method: ${String(method)}`);
+
+  const descriptor = tools.find((t) => t.name === params.name);
+  if (!descriptor) return err(-32602, `Unknown tool: ${String(params.name)}`);
+
+  const toolArgs = params.arguments ?? {};
+  try {
+    validateArgs(descriptor.inputSchema, toolArgs);
+  } catch (e) {
+    return err(-32602, e instanceof Error ? e.message : String(e));
+  }
+
+  try {
+    const value = await descriptor.handler(toolArgs);
+    return ok({
+      content: [{ type: 'text', text: JSON.stringify(value, null, 2) }],
+      isError: false,
+    });
+  } catch (e) {
+    return ok({
+      content: [{ type: 'text', text: JSON.stringify({ ok: false, error: e instanceof Error ? e.message : String(e) }, null, 2) }],
+      isError: true,
+    });
+  }
+}
+
+export async function serveMcp(
+  stream: Readable = process.stdin,
+  output: Writable = process.stdout,
+  options: { readonly defaultCwd?: string | undefined } = {},
+): Promise<void> {
+  const runtime = new NorthstarRuntimeFacade();
+  const write = (msg: unknown): void => {
+    output.write(`${JSON.stringify(msg)}\n`);
+  };
+  let buffer = Buffer.alloc(0);
+
+  for await (const chunk of stream) {
+    const piece = Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk), 'utf8');
+    buffer = Buffer.concat([buffer, piece]);
+    for (;;) {
+      const nl = buffer.indexOf(0x0a);
+      if (nl < 0) break;
+      if (nl > MAX_FRAME_BYTES) throw new Error('MCP frame exceeds size limit');
+      const line = buffer.subarray(0, nl).toString('utf8').trim();
+      buffer = buffer.subarray(nl + 1);
+      if (!line) continue;
+      let msg: Record<string, unknown>;
+      try {
+        msg = JSON.parse(line) as Record<string, unknown>;
+      } catch {
+        write({ jsonrpc: '2.0', id: null, error: { code: -32700, message: 'Invalid JSON' } });
+        continue;
+      }
+      const reply = await handleRpc(msg, { defaultCwd: options.defaultCwd, runtime });
+      if (reply) write(reply);
+    }
+    if (buffer.length > MAX_FRAME_BYTES) throw new Error('MCP frame exceeds size limit');
+  }
+}

@@ -1,38 +1,43 @@
 ---
 name: rulebook-hub
-description: Initialize, register, browse, store/promote rules into, subscribe to, and sync from an optional centralized rulebook hub repository across project and global scopes.
+description: Initialize, register, extend, browse, store/promote rules into, subscribe 1-to-many hubs, and sync centralized rulebook hub repositories (including hub inheritance, cross-hub packs, and policy locks) across project and global scopes.
 ---
 
-# Manage Centralized Rulebook Hub (`rulebook-hub`)
+# Manage Centralized Rulebook Hubs (`rulebook-hub`)
 
-Use this skill only when the user wants centralized multi-repo rule sharing via a dedicated git repository (rulebook works standalone without a hub).
+Use this skill when the user wants centralized multi-repo rule sharing via dedicated hub git repositories, multi-hub layering (`hubs: [...]`), or hub-to-hub inheritance (`extends` in `rulebook-hub.json`).
 
 ## Workflows
 
 ### 1. Initialize a New Centralized Hub Repository
-1. Ask the user for the target repository directory (e.g., `~/GitHub/<org>/my-rulebook`), optional logical hub `name`, and optional git `remote`.
-2. Call `hub_init` with `hub_path`, `name`, `remote`, `git_init: true`, `commit: true` (auto-commits locally by default; never auto-pushes), and `register: true`.
-3. Report the created `rulebook-hub.json`, `rules/`, `packs/base.json`, `README.md`, local commit hash, and global registration in `~/.config/rulebook/config.json`.
+1. Ask the user for the target repository directory (e.g., `~/GitHub/<org>/org-rules`), optional logical hub `name`, optional `remote`, optional parent `extends` hubs, and optional `required_packs`.
+2. Call `hub_init` with `hub_path`, `name`, `remote`, `extends`, `required_packs`, `git_init: true`, `commit: true` (auto-commits locally by default; never auto-pushes), and `register: true`.
+3. Report the created `rulebook-hub.json` (v2), `rules/`, `packs/base.json`, `README.md`, local commit hash, and global registration in `~/.config/rulebook/config.json`.
 
-### 2. Register an Existing Local or Remote Hub
-- Call `hub_register` with `action: "register"`, `name`, and `hub_path` and/or `remote` (`set_default: true` if desired).
-- To inspect registered hubs: call `hub_register` with `action: "list"` (or `rules_status`).
+### 2. Configure Hub Inheritance & Required Packs (`hub_extend`)
+- To make a specialized hub (e.g., `plugins-hub`) inherit from a base hub (e.g., `org-base`), call `hub_extend` with `action: "add"`, `hub_name` (or `hub_path`), `parent_name`, optional `parent_remote` (for transitive remote auto-resolution), `parent_ref`, and `packs` (omit `packs` to inherit parent `defaultPacks`).
+- To remove a parent hub: `hub_extend(action: "remove", hub_name, parent_name)`.
+- To set mandatory packs always pulled whenever a hub is used: `hub_extend(action: "set-required-packs", hub_name, required_packs: ["security"])`.
 
-### 3. Browse, Search, or Read Hub Rules
-- Call `hub_browse` with `action: "catalog"` (list all packs and rules), `action: "search"` + `query`, or `action: "read"` + `rule_path`. Pass `fetch: true` when refreshing a remote-cached hub.
+### 3. Register, Browse, Search, or Read Hub Rules
+- Call `hub_register` with `action: "register"` / `"list"` / `"unregister"`.
+- Call `hub_browse` with `action: "catalog"` (shows `extends`, `requiredPacks`, and cross-hub packs), `"search"` + `query`, or `"read"` + `rule_path`.
 
-### 4. Store or Promote a Rule into the Hub
-1. Consult `docs_matrix` for the rule's `mode` (`always`, `glob`, `on-demand`, `manual`) to verify cross-provider compliance.
+### 4. Store or Promote a Rule into a Hub
+1. Consult `docs_matrix` for the rule's `mode` (`always`, `glob`, `on-demand`, `manual`).
 2. Call `hub_store`:
-   - **New/updated hub rule**: pass `name` (e.g., `stacks/node-esm.md`), `mode`, `description`, `paths` (for `glob`), `body`, and optional `pack` (e.g., `node-ts`).
-   - **Promote from current project**: pass `from_repo_rule` (e.g., `api.md`), optional destination `name`, optional `pack`, and optional `link_local: true` (replaces the local copy with a hub subscription + pull).
-3. `hub_store` validates frontmatter/globs, updates `packs/<pack>.json` and hub `README.md`, and **auto-commits locally** (`commit: true` default; never auto-pushes). Tell the user the commit hash so they can push when ready.
+   - Pass `locked: true` for base invariants that downstream child hubs and repos must not exclude or override.
+   - Pass `overrides: "<parent-hub>/<relPath>"` (or matching explicit `id`) in a child hub to intentionally refine an unlocked parent rule.
+   - Pass `pack` and optional `pack_extends` (supports intra-hub packs and cross-hub `"<parent-hub>:<pack>"`).
+   - Pass `from_repo_rule` (+ `link_local: true`) to promote an existing project rule into a hub.
 
-### 5. Subscribe a Project or Global Install to a Hub
-1. Confirm target `scope` (`"project"` or `"global"`), hub `name`, and desired `packs` / `include` / `exclude`.
-2. Call `hub_subscribe` — stores a portable subscription in `.rules/config.json` (never writing machine-specific absolute paths into committed project config) or `~/.config/rulebook/config.json`, materializes rules into `hub/<name>/` with SHA-256 locking in `hub-lock.json`, and compiles all harness projections.
+### 5. Subscribe 1-to-Many Hubs (Project or Global Scope)
+- Call `hub_subscribe(action: "subscribe", scope, hub_name, packs, include, exclude)` — **upserts by hub name** by default without disturbing other subscribed hubs.
+- Control sibling layer precedence (later overrides earlier): pass `before`, `after`, `position`, or `action: "reorder"` with `order: [...]`, or `replace: true` to replace the entire `hubs[]` list.
+- Remove a hub cleanly (and prune its materialized files): `hub_subscribe(action: "unsubscribe", scope, hub_name)`.
+- Rules materialize by originating hub under `hub/<origin-hub>/<relPath>` (deduplicating diamonds) with `resolvedOrder` pinned in `hub-lock.json` v2.
 
-### 6. Pull / Check Hub Updates
-- Check freshness without writing: `hub_sync(scope, check: true, fetch: true)`.
-- Pull latest subscribed rules and re-sync projections: `hub_sync(scope, fetch: true)`.
-- If `hub_sync` flags local edits to a pulled file inside `.rules/hub/<name>/`, **do not pass `force: true` blindly** — offer either `hub_store` to push the edit upstream or creating a local rule in `.rules/` with `overrides: "hub/<name>/<rel>"`.
+### 6. Pull, Explain Provenance, and Migrate v2 Configs
+- Pull/check all direct and transitive hubs: `hub_sync(scope, check: true|false, fetch: true)`.
+- Inspect resolved DAG, effective rules, override chains, and per-hub budget breakdown: `rules_explain(scope, rule?)`.
+- Upgrade legacy v1/v2 configs (`.rules/config.json` / `~/.config/rulebook/config.json`) to config v3 (`hubs: [...]`) and `hub-lock.json` v2: preview via `rules_migrate_config(scope, dry_run: true)` then apply with `dry_run: false`.

@@ -1,4 +1,4 @@
-// Repository & global config, canonical rule discovery, and safe path utilities.
+// Repository & global config (v3), canonical rule discovery, v2->v3 config migration, and safe path utilities.
 
 import fs from 'node:fs';
 import os from 'node:os';
@@ -11,12 +11,17 @@ export const LOCAL_CONFIG_FILE_NAME = 'local.json';
 export const MANIFEST_FILE_NAME = '.manifest.json';
 export const HUB_LOCK_FILE_NAME = 'hub-lock.json';
 export const HUB_SUBDIR_NAME = 'hub';
+export const POLICIES_SUBDIR_NAME = 'policies';
+export const BACKUPS_SUBDIR_NAME = '.backups';
+export const LAST_NOTICE_FILE_NAME = '.last-notice.json';
+export const CONFIG_VERSION = 3;
+export const HUB_LOCK_VERSION = 2;
 
 export const PLUGIN_VERSION = (() => {
   try {
-    return JSON.parse(fs.readFileSync(new URL('../package.json', import.meta.url), 'utf8')).version || '0.2.0';
+    return JSON.parse(fs.readFileSync(new URL('../package.json', import.meta.url), 'utf8')).version || '0.3.0';
   } catch {
-    return '0.2.0';
+    return '0.3.0';
   }
 })();
 
@@ -29,7 +34,7 @@ export const DEFAULT_BUDGETS = Object.freeze({
 });
 
 export const DEFAULT_CONFIG = Object.freeze({
-  version: 2,
+  version: CONFIG_VERSION,
   initialized: true,
   scope: 'project',
   harnesses: ['claude', 'codex', 'antigravity'],
@@ -38,12 +43,23 @@ export const DEFAULT_CONFIG = Object.freeze({
   claudeManual: 'skill', // 'skill' | 'index-only'
   codexIndex: true,
   budgets: DEFAULT_BUDGETS,
+  hubs: [],
+});
+
+export const DEFAULT_AUTO_INIT = Object.freeze({
+  enabled: true,
+  global: true,
+  project: true,
+  autoAbsorb: true,
+  excludePaths: [],
+  allowedOrgs: [],
 });
 
 export const DEFAULT_GLOBAL_CONFIG = Object.freeze({
-  version: 2,
+  version: CONFIG_VERSION,
   initialized: false,
   defaultHarnesses: ['claude', 'codex', 'antigravity'],
+  autoInit: DEFAULT_AUTO_INIT,
   global: {
     installed: false,
     harnesses: ['claude', 'codex', 'antigravity'],
@@ -52,6 +68,7 @@ export const DEFAULT_GLOBAL_CONFIG = Object.freeze({
     claudeManual: 'skill',
     codexIndex: true,
     budgets: DEFAULT_BUDGETS,
+    hubs: [],
   },
   hubs: {},
   defaultHub: null,
@@ -63,6 +80,46 @@ export function toPosix(filePath) {
 
 export function isHubRuleRelPath(relPath) {
   return toPosix(relPath).startsWith(`${HUB_SUBDIR_NAME}/`);
+}
+
+export function extractHubNameFromRelPath(relPath) {
+  const posix = toPosix(relPath);
+  if (!posix.startsWith(`${HUB_SUBDIR_NAME}/`)) return null;
+  const rest = posix.slice(HUB_SUBDIR_NAME.length + 1);
+  const slash = rest.indexOf('/');
+  return slash === -1 ? null : rest.slice(0, slash);
+}
+
+// Normalize an `overrides:` frontmatter target from either project form ("hub/<hub>/<rel>" or ".rules/hub/<hub>/<rel>")
+// or child-hub form ("<hub>/<rel>") into canonical materialized relPath ("hub/<hub>/<rel>").
+export function normalizeOverrideTarget(rawTarget) {
+  if (typeof rawTarget !== 'string' || !rawTarget.trim()) return null;
+  let cleaned = toPosix(rawTarget.trim()).replace(/^\/+/, '');
+  if (cleaned.startsWith(`${RULES_DIR_NAME}/`)) {
+    cleaned = cleaned.slice(RULES_DIR_NAME.length + 1);
+  }
+  if (!cleaned.startsWith(`${HUB_SUBDIR_NAME}/`)) {
+    // Child-hub shorthand: "<hubName>/<relPath>" (optional "rules/" after hubName stripped)
+    const slash = cleaned.indexOf('/');
+    if (slash > 0) {
+      const hubPart = cleaned.slice(0, slash);
+      const rest = cleaned.slice(slash + 1).replace(/^rules\//, '');
+      cleaned = `${HUB_SUBDIR_NAME}/${hubPart}/${rest}`;
+    } else {
+      cleaned = `${HUB_SUBDIR_NAME}/${cleaned}`;
+    }
+  } else {
+    // Strip accidental "rules/" after hub/<name>/
+    const afterHub = cleaned.slice(HUB_SUBDIR_NAME.length + 1);
+    const slash = afterHub.indexOf('/');
+    if (slash > 0) {
+      const hubPart = afterHub.slice(0, slash);
+      const rest = afterHub.slice(slash + 1).replace(/^rules\//, '');
+      cleaned = `${HUB_SUBDIR_NAME}/${hubPart}/${rest}`;
+    }
+  }
+  if (!cleaned.endsWith('.md')) cleaned += '.md';
+  return cleaned;
 }
 
 // Resolve a relative path safely inside a base root (prevents path traversal).
@@ -108,6 +165,18 @@ export function hubLockPath(repoRoot) {
   return path.join(rulesDir(repoRoot), HUB_LOCK_FILE_NAME);
 }
 
+export function policiesDir(repoRoot) {
+  return path.join(rulesDir(repoRoot), POLICIES_SUBDIR_NAME);
+}
+
+export function backupsDir(repoRoot) {
+  return path.join(rulesDir(repoRoot), BACKUPS_SUBDIR_NAME);
+}
+
+export function lastNoticePath(repoRoot) {
+  return path.join(rulesDir(repoRoot), LAST_NOTICE_FILE_NAME);
+}
+
 export function isInitialized(repoRoot) {
   return fs.existsSync(configPath(repoRoot));
 }
@@ -139,14 +208,96 @@ export function globalCacheDir(env = process.env) {
   return path.join(resolveGlobalHome(env), 'cache');
 }
 
+export function globalPoliciesDir(env = process.env) {
+  return path.join(resolveGlobalHome(env), POLICIES_SUBDIR_NAME);
+}
+
+export function globalBackupsDir(env = process.env) {
+  return path.join(resolveGlobalHome(env), 'backups');
+}
+
+export function globalLastNoticePath(env = process.env) {
+  return path.join(resolveGlobalHome(env), 'last-notice.json');
+}
+
 export function resolveHarnessHomes(env = process.env) {
-  const home = os.homedir();
+  const home = path.resolve(env.HOME || env.USERPROFILE || os.homedir());
+  let spiHarnesses = null;
+  const expandTildeLocal = (v) => {
+    if (typeof v !== 'string') return v;
+    if (v === '~') return home;
+    if (v.startsWith('~/') || v.startsWith('~\\')) return path.join(home, v.slice(2));
+    return v;
+  };
+  try {
+    const bindEnv = env.HARNESS_SPI_BIND_HARNESS_DISCOVERY_V1
+      ? String(env.HARNESS_SPI_BIND_HARNESS_DISCOVERY_V1).trim()
+      : null;
+    if (bindEnv !== 'builtin' && bindEnv !== 'disabled') {
+      const spiHome = env.HARNESS_SPI_HOME
+        ? path.resolve(env.HARNESS_SPI_HOME)
+        : env.XDG_CONFIG_HOME
+          ? path.join(path.resolve(env.XDG_CONFIG_HOME), 'harness-spi')
+          : path.join(home, '.config', 'harness-spi');
+      const userBindingsFile = path.join(spiHome, 'bindings.json');
+      const userBindings = fs.existsSync(userBindingsFile)
+        ? JSON.parse(fs.readFileSync(userBindingsFile, 'utf8'))
+        : null;
+      const userPin = userBindings?.contracts?.['harness-discovery@1']?.provider || null;
+      const disabled = new Set(userBindings?.contracts?.['harness-discovery@1']?.disabled || []);
+      const provDir = path.join(spiHome, 'contracts', 'harness-discovery@1', 'providers');
+      if (userPin !== 'builtin' && userPin !== 'disabled' && fs.existsSync(provDir)) {
+        const candidates = [];
+        for (const ent of fs.readdirSync(provDir, { withFileTypes: true })) {
+          if (!ent.isFile() || !ent.name.endsWith('.json')) continue;
+          const desc = JSON.parse(fs.readFileSync(path.join(provDir, ent.name), 'utf8'));
+          if (!desc || desc.enabled === false || !desc.id || desc.contract !== 'harness-discovery@1') continue;
+          if (disabled.has(desc.id)) continue;
+          candidates.push(desc);
+        }
+        candidates.sort((a, b) => Number(b.priority ?? 100) - Number(a.priority ?? 100) || a.id.localeCompare(b.id));
+        const chosen =
+          (bindEnv ? candidates.find((c) => c.id === bindEnv) : null) ||
+          (userPin ? candidates.find((c) => c.id === userPin) : null) ||
+          candidates[0] ||
+          null;
+        if (chosen) {
+          const stateCfg = chosen.transport === 'state' ? chosen.state : chosen.transports?.state;
+          const staticCfg = chosen.transport === 'static' ? chosen.static : chosen.transports?.static;
+          if (stateCfg?.registryFile) {
+            const rf = expandTildeLocal(stateCfg.registryFile);
+            if (fs.existsSync(rf)) {
+              const parsed = JSON.parse(fs.readFileSync(rf, 'utf8'));
+              if (parsed?.harnesses && typeof parsed.harnesses === 'object') spiHarnesses = parsed.harnesses;
+            }
+          }
+          if (!spiHarnesses && staticCfg) {
+            if (staticCfg['resolve-homes']?.homes) {
+              spiHarnesses = Object.fromEntries(
+                Object.entries(staticCfg['resolve-homes'].homes).map(([k, v]) => [k, { configDir: v }]),
+              );
+            } else if (staticCfg.detect?.harnesses) {
+              spiHarnesses = staticCfg.detect.harnesses;
+            }
+          }
+        }
+      }
+    }
+  } catch {
+    // fallback to standard defaults
+  }
+  const fromSpi = (id) => (spiHarnesses?.[id]?.configDir ? path.resolve(expandTildeLocal(spiHarnesses[id].configDir)) : null);
   return {
-    claude: env.CLAUDE_CONFIG_DIR ? path.resolve(env.CLAUDE_CONFIG_DIR) : path.join(home, '.claude'),
-    codex: env.CODEX_HOME ? path.resolve(env.CODEX_HOME) : path.join(home, '.codex'),
+    claude: env.CLAUDE_CONFIG_DIR ? path.resolve(env.CLAUDE_CONFIG_DIR) : fromSpi('claude') || path.join(home, '.claude'),
+    codex: env.CODEX_HOME ? path.resolve(env.CODEX_HOME) : fromSpi('codex') || path.join(home, '.codex'),
     antigravity: env.GEMINI_CONFIG_DIR
       ? path.resolve(env.GEMINI_CONFIG_DIR)
-      : path.join(home, '.gemini', 'config'),
+      : fromSpi('antigravity') || path.join(home, '.gemini', 'config'),
+    cursor: env.CURSOR_CONFIG_DIR ? path.resolve(env.CURSOR_CONFIG_DIR) : fromSpi('cursor') || path.join(home, '.cursor'),
+    copilot: env.COPILOT_CONFIG_DIR ? path.resolve(env.COPILOT_CONFIG_DIR) : fromSpi('copilot') || path.join(home, '.copilot'),
+    windsurf: env.WINDSURF_CONFIG_DIR
+      ? path.resolve(env.WINDSURF_CONFIG_DIR)
+      : fromSpi('windsurf') || path.join(home, '.codeium', 'windsurf'),
   };
 }
 
@@ -159,37 +310,57 @@ export function normalizeHubSubscription(raw) {
   if (raw.remote) sub.remote = String(raw.remote);
   if (raw.path) sub.path = String(raw.path);
   if (raw.ref) sub.ref = String(raw.ref);
-  sub.packs = Array.isArray(raw.packs) ? raw.packs.map(String) : [];
-  sub.include = Array.isArray(raw.include) ? raw.include.map(String) : [];
-  sub.exclude = Array.isArray(raw.exclude) ? raw.exclude.map(String) : [];
+  sub.packs = Array.isArray(raw.packs) ? [...new Set(raw.packs.map(String))] : [];
+  sub.include = Array.isArray(raw.include)
+    ? [...new Set(raw.include.map((p) => toPosix(String(p)).replace(/^rules\//, '')))]
+    : [];
+  sub.exclude = Array.isArray(raw.exclude)
+    ? [...new Set(raw.exclude.map((p) => toPosix(String(p)).replace(/^rules\//, '')))]
+    : [];
   return sub;
 }
 
+export function normalizeHubSubscriptions(rawHubs) {
+  if (!Array.isArray(rawHubs)) return [];
+  return rawHubs
+    .map((entry) => normalizeHubSubscription(entry))
+    .filter(Boolean);
+}
+
 export function normalizeConfig(raw = {}) {
+  const cleanRaw = { ...raw };
+  delete cleanRaw.hub; // v3 uses hubs[] only; legacy raw.hub is checked during validation
   const merged = {
     ...DEFAULT_CONFIG,
-    ...raw,
-    version: raw.version ?? 2,
+    ...cleanRaw,
+    version: raw.version ?? CONFIG_VERSION,
     initialized: raw.initialized !== false,
     scope: raw.scope || 'project',
     budgets: {
       ...DEFAULT_BUDGETS,
       ...(raw.budgets && typeof raw.budgets === 'object' ? raw.budgets : {}),
     },
+    hubs: normalizeHubSubscriptions(raw.hubs),
   };
-  if (raw.hub !== undefined) {
-    merged.hub = normalizeHubSubscription(raw.hub);
-  }
   return merged;
 }
 
-export function validateConfig(cfg) {
+export function validateConfig(cfg, raw = null) {
   const errors = [];
   if (!cfg || typeof cfg !== 'object') {
     return ['Config must be a JSON object'];
   }
-  if (![1, 2].includes(cfg.version)) {
-    errors.push(`Unsupported config version "${cfg.version}" (expected 1 or 2)`);
+  const source = raw && typeof raw === 'object' ? raw : cfg;
+
+  if (cfg.version !== CONFIG_VERSION) {
+    errors.push(
+      `Unsupported config version "${cfg.version}" (rulebook v3 requires version ${CONFIG_VERSION} with "hubs: [...]"). Run "rulebook config migrate --apply" (or MCP tool rules_migrate_config).`,
+    );
+  }
+  if (source.hub !== undefined) {
+    errors.push(
+      'Legacy singular "hub" field is not supported in config v3 (replaced by ordered "hubs: [...]"). Run "rulebook config migrate --apply" (or MCP tool rules_migrate_config).',
+    );
   }
   if (!Array.isArray(cfg.harnesses) || cfg.harnesses.length === 0) {
     errors.push(`"harnesses" must be a non-empty array of: ${VALID_HARNESSES.join(', ')}`);
@@ -212,11 +383,25 @@ export function validateConfig(cfg) {
   if (typeof cfg.codexIndex !== 'boolean') {
     errors.push('"codexIndex" must be a boolean');
   }
-  if (cfg.hub !== undefined) {
-    if (!cfg.hub || typeof cfg.hub !== 'object') {
-      errors.push('"hub" must be an object when present');
-    } else if (cfg.hub.enabled !== false && !cfg.hub.name && !cfg.hub.path && !cfg.hub.remote) {
-      errors.push('"hub" subscription requires at least one of "name", "path", or "remote"');
+  if (source.hubs !== undefined && !Array.isArray(source.hubs)) {
+    errors.push('"hubs" must be an array of hub subscription objects');
+  } else if (Array.isArray(cfg.hubs)) {
+    const seenNames = new Set();
+    for (let i = 0; i < cfg.hubs.length; i += 1) {
+      const sub = cfg.hubs[i];
+      if (!sub || typeof sub !== 'object') {
+        errors.push(`"hubs[${i}]" must be an object`);
+        continue;
+      }
+      if (sub.enabled !== false && !sub.name && !sub.path && !sub.remote) {
+        errors.push(`"hubs[${i}]" requires at least one of "name", "path", or "remote"`);
+      }
+      if (sub.name) {
+        if (seenNames.has(sub.name)) {
+          errors.push(`Duplicate hub subscription "${sub.name}" in "hubs[]"`);
+        }
+        seenNames.add(sub.name);
+      }
     }
   }
   return errors;
@@ -225,17 +410,20 @@ export function validateConfig(cfg) {
 export function loadConfig(repoRoot) {
   const file = configPath(repoRoot);
   if (!fs.existsSync(file)) {
-    return { exists: false, config: normalizeConfig({ initialized: false }), errors: [] };
+    return { exists: false, config: normalizeConfig({ initialized: false }), raw: null, needsMigration: false, errors: [] };
   }
   try {
     const parsed = JSON.parse(fs.readFileSync(file, 'utf8'));
     const config = normalizeConfig(parsed);
-    const errors = validateConfig(config);
-    return { exists: true, config, errors };
+    const errors = validateConfig(config, parsed);
+    const needsMigration = parsed.version !== CONFIG_VERSION || parsed.hub !== undefined;
+    return { exists: true, config, raw: parsed, needsMigration, errors };
   } catch (err) {
     return {
       exists: true,
       config: normalizeConfig({ initialized: false }),
+      raw: null,
+      needsMigration: false,
       errors: [`Failed to parse ${RULES_DIR_NAME}/${CONFIG_FILE_NAME}: ${err.message}`],
     };
   }
@@ -244,20 +432,23 @@ export function loadConfig(repoRoot) {
 export function saveProjectConfig(repoRoot, cfg) {
   const file = configPath(repoRoot);
   fs.mkdirSync(path.dirname(file), { recursive: true });
-  fs.writeFileSync(file, `${JSON.stringify(cfg, null, 2)}\n`, 'utf8');
+  const normalized = normalizeConfig({ ...cfg, version: CONFIG_VERSION });
+  fs.writeFileSync(file, `${JSON.stringify(normalized, null, 2)}\n`, 'utf8');
 }
 
 export function ensureRulesGitignore(repoRoot) {
   const giFile = path.join(rulesDir(repoRoot), '.gitignore');
+  const required = [LOCAL_CONFIG_FILE_NAME, `${BACKUPS_SUBDIR_NAME}/`, LAST_NOTICE_FILE_NAME];
   if (!fs.existsSync(giFile)) {
     fs.mkdirSync(path.dirname(giFile), { recursive: true });
-    fs.writeFileSync(giFile, `${LOCAL_CONFIG_FILE_NAME}\n`, 'utf8');
+    fs.writeFileSync(giFile, `${required.join('\n')}\n`, 'utf8');
     return true;
   }
   const existing = fs.readFileSync(giFile, 'utf8');
   const lines = existing.split(/\r?\n/).map((l) => l.trim());
-  if (!lines.includes(LOCAL_CONFIG_FILE_NAME)) {
-    const next = `${existing.trimEnd()}\n${LOCAL_CONFIG_FILE_NAME}\n`;
+  const missing = required.filter((entry) => !lines.includes(entry));
+  if (missing.length > 0) {
+    const next = `${existing.trimEnd()}\n${missing.join('\n')}\n`;
     fs.writeFileSync(giFile, next, 'utf8');
     return true;
   }
@@ -266,12 +457,20 @@ export function ensureRulesGitignore(repoRoot) {
 
 export function loadProjectLocalConfig(repoRoot) {
   const file = localConfigPath(repoRoot);
-  if (!fs.existsSync(file)) return { exists: false, data: {} };
+  if (!fs.existsSync(file)) return { exists: false, data: { hubLocalPaths: {} } };
   try {
-    const data = JSON.parse(fs.readFileSync(file, 'utf8'));
-    return { exists: true, data: data && typeof data === 'object' ? data : {} };
+    const parsed = JSON.parse(fs.readFileSync(file, 'utf8'));
+    const raw = parsed && typeof parsed === 'object' ? parsed : {};
+    const hubLocalPaths = raw.hubLocalPaths && typeof raw.hubLocalPaths === 'object' ? { ...raw.hubLocalPaths } : {};
+    return {
+      exists: true,
+      data: {
+        ...raw,
+        hubLocalPaths,
+      },
+    };
   } catch {
-    return { exists: true, data: {} };
+    return { exists: true, data: { hubLocalPaths: {} } };
   }
 }
 
@@ -279,49 +478,109 @@ export function saveProjectLocalConfig(repoRoot, data) {
   ensureRulesGitignore(repoRoot);
   const file = localConfigPath(repoRoot);
   fs.mkdirSync(path.dirname(file), { recursive: true });
-  fs.writeFileSync(file, `${JSON.stringify(data, null, 2)}\n`, 'utf8');
+  const clean = { ...data };
+  delete clean.hubLocalPath; // v3 uses hubLocalPaths map
+  fs.writeFileSync(file, `${JSON.stringify(clean, null, 2)}\n`, 'utf8');
 }
 
 export function normalizeGlobalConfig(raw = {}) {
   const rawGlobal = raw.global && typeof raw.global === 'object' ? raw.global : {};
+  const cleanGlobal = { ...rawGlobal };
+  delete cleanGlobal.hub;
   const globalSection = {
     ...DEFAULT_GLOBAL_CONFIG.global,
-    ...rawGlobal,
+    ...cleanGlobal,
+    harnesses:
+      cleanGlobal.harnesses === 'auto'
+        ? 'auto'
+        : Array.isArray(cleanGlobal.harnesses)
+          ? cleanGlobal.harnesses.filter((h) => VALID_HARNESSES.includes(h))
+          : [...DEFAULT_GLOBAL_CONFIG.global.harnesses],
     budgets: {
       ...DEFAULT_BUDGETS,
       ...(rawGlobal.budgets && typeof rawGlobal.budgets === 'object' ? rawGlobal.budgets : {}),
     },
+    hubs: normalizeHubSubscriptions(rawGlobal.hubs),
   };
-  if (rawGlobal.hub !== undefined) {
-    globalSection.hub = normalizeHubSubscription(rawGlobal.hub);
-  }
+  const rawAuto = raw.autoInit && typeof raw.autoInit === 'object' ? raw.autoInit : {};
+  const autoInit = {
+    enabled: rawAuto.enabled !== false,
+    global: rawAuto.global !== false,
+    project: rawAuto.project !== false,
+    autoAbsorb: rawAuto.autoAbsorb !== false,
+    excludePaths: Array.isArray(rawAuto.excludePaths) ? rawAuto.excludePaths.map(String) : [],
+    allowedOrgs: Array.isArray(rawAuto.allowedOrgs) ? rawAuto.allowedOrgs.map(String) : [],
+  };
   return {
-    version: raw.version ?? 2,
+    version: raw.version ?? CONFIG_VERSION,
     initialized: Boolean(raw.initialized),
     ...(raw.initializedAt ? { initializedAt: raw.initializedAt } : {}),
     ...(raw.pluginVersion ? { pluginVersion: raw.pluginVersion } : {}),
     defaultHarnesses: Array.isArray(raw.defaultHarnesses)
       ? raw.defaultHarnesses.filter((h) => VALID_HARNESSES.includes(h))
       : [...DEFAULT_GLOBAL_CONFIG.defaultHarnesses],
+    autoInit,
     global: globalSection,
-    hubs: raw.hubs && typeof raw.hubs === 'object' ? { ...raw.hubs } : {},
+    hubs: raw.hubs && typeof raw.hubs === 'object' && !Array.isArray(raw.hubs) ? { ...raw.hubs } : {},
     defaultHub: raw.defaultHub ?? null,
   };
+}
+
+export function validateGlobalConfig(cfg, raw = null) {
+  const errors = [];
+  const source = raw && typeof raw === 'object' ? raw : cfg;
+  if (cfg.version !== CONFIG_VERSION) {
+    errors.push(
+      `Unsupported global config version "${cfg.version}" (rulebook v3 requires version ${CONFIG_VERSION} with "global.hubs: [...]"). Run "rulebook config migrate --global --apply" (or MCP tool rules_migrate_config with scope="global").`,
+    );
+  }
+  if (source?.global?.hub !== undefined) {
+    errors.push(
+      'Legacy singular "global.hub" field is not supported in config v3 (replaced by "global.hubs: [...]"). Run "rulebook config migrate --global --apply".',
+    );
+  }
+  if (source?.global?.hubs !== undefined && !Array.isArray(source.global.hubs)) {
+    errors.push('"global.hubs" must be an array of hub subscription objects');
+  } else if (Array.isArray(cfg.global?.hubs)) {
+    const seenNames = new Set();
+    for (let i = 0; i < cfg.global.hubs.length; i += 1) {
+      const sub = cfg.global.hubs[i];
+      if (!sub || typeof sub !== 'object') {
+        errors.push(`"global.hubs[${i}]" must be an object`);
+        continue;
+      }
+      if (sub.enabled !== false && !sub.name && !sub.path && !sub.remote) {
+        errors.push(`"global.hubs[${i}]" requires at least one of "name", "path", or "remote"`);
+      }
+      if (sub.name) {
+        if (seenNames.has(sub.name)) {
+          errors.push(`Duplicate hub subscription "${sub.name}" in "global.hubs[]"`);
+        }
+        seenNames.add(sub.name);
+      }
+    }
+  }
+  return errors;
 }
 
 export function loadGlobalConfig(env = process.env) {
   const file = globalConfigPath(env);
   if (!fs.existsSync(file)) {
-    return { exists: false, path: file, config: normalizeGlobalConfig({}), errors: [] };
+    return { exists: false, path: file, config: normalizeGlobalConfig({}), raw: null, needsMigration: false, errors: [] };
   }
   try {
     const parsed = JSON.parse(fs.readFileSync(file, 'utf8'));
-    return { exists: true, path: file, config: normalizeGlobalConfig(parsed), errors: [] };
+    const config = normalizeGlobalConfig(parsed);
+    const errors = validateGlobalConfig(config, parsed);
+    const needsMigration = parsed.version !== CONFIG_VERSION || parsed.global?.hub !== undefined;
+    return { exists: true, path: file, config, raw: parsed, needsMigration, errors };
   } catch (err) {
     return {
       exists: true,
       path: file,
       config: normalizeGlobalConfig({}),
+      raw: null,
+      needsMigration: false,
       errors: [`Failed to parse ${file}: ${err.message}`],
     };
   }
@@ -330,7 +589,7 @@ export function loadGlobalConfig(env = process.env) {
 export function saveGlobalConfig(cfg, env = process.env) {
   const file = globalConfigPath(env);
   fs.mkdirSync(path.dirname(file), { recursive: true });
-  const normalized = normalizeGlobalConfig(cfg);
+  const normalized = normalizeGlobalConfig({ ...cfg, version: CONFIG_VERSION });
   fs.writeFileSync(file, `${JSON.stringify(normalized, null, 2)}\n`, 'utf8');
   return file;
 }
@@ -382,6 +641,7 @@ function walkMarkdownFiles(baseDir, currentDir = baseDir, acc = []) {
     if (entry.name.startsWith('.')) continue;
     const full = path.join(currentDir, entry.name);
     if (entry.isDirectory()) {
+      if (currentDir === baseDir && entry.name === POLICIES_SUBDIR_NAME) continue;
       walkMarkdownFiles(baseDir, full, acc);
     } else if (entry.isFile() && entry.name.toLowerCase().endsWith('.md')) {
       if (currentDir === baseDir && entry.name.toLowerCase() === 'readme.md') continue;
@@ -398,13 +658,19 @@ export function loadCanonicalRulesFromDir(baseDir, sourcePrefix = RULES_DIR_NAME
     const absPath = path.join(baseDir, relPath);
     const raw = fs.readFileSync(absPath, 'utf8');
     const parsed = parseFrontmatter(raw);
-    const slug = parsed.data.id || slugFromRelPath(relPath);
+    const hasExplicitId = typeof parsed.data.id === 'string' && parsed.data.id.trim() !== '';
+    const slug = hasExplicitId ? parsed.data.id : slugFromRelPath(relPath);
+    const hubName = extractHubNameFromRelPath(relPath);
     return {
       relPath,
       sourcePath: `${sourcePrefix}/${relPath}`,
       absPath,
       slug,
-      fromHub: isHubRuleRelPath(relPath),
+      explicitId: hasExplicitId ? parsed.data.id : null,
+      hasExplicitId,
+      hubName,
+      fromHub: Boolean(hubName),
+      locked: parsed.data.locked === true,
       raw,
       bytes: Buffer.byteLength(raw, 'utf8'),
       lines: raw.split(/\r?\n/).length,
@@ -423,15 +689,19 @@ export function loadCanonicalRules(repoRoot) {
 }
 
 export function readManifestAt(file) {
-  if (!fs.existsSync(file)) return { version: 1, files: [] };
+  if (!fs.existsSync(file)) return { version: 1, files: [], managedSettingsEntries: {} };
   try {
     const parsed = JSON.parse(fs.readFileSync(file, 'utf8'));
     return {
       version: parsed.version ?? 1,
       files: Array.isArray(parsed.files) ? parsed.files.map(toPosix) : [],
+      managedSettingsEntries:
+        parsed.managedSettingsEntries && typeof parsed.managedSettingsEntries === 'object'
+          ? parsed.managedSettingsEntries
+          : {},
     };
   } catch {
-    return { version: 1, files: [] };
+    return { version: 1, files: [], managedSettingsEntries: {} };
   }
 }
 
@@ -446,4 +716,221 @@ export function readHubLockAt(file) {
   } catch {
     return null;
   }
+}
+
+function upgradeHubLockV1ToV2(lock, fallbackSub = null) {
+  if (!lock || typeof lock !== 'object' || lock.version === HUB_LOCK_VERSION) return null;
+  const hubName = lock.hub || fallbackSub?.name || null;
+  const nextFiles = {};
+  const prevFiles = lock.files && typeof lock.files === 'object' ? lock.files : {};
+  for (const [matRel, meta] of Object.entries(prevFiles)) {
+    const fileHub = extractHubNameFromRelPath(matRel) || hubName;
+    nextFiles[matRel] = {
+      hub: fileHub,
+      source: meta.source,
+      sha256: meta.sha256,
+      locked: Boolean(meta.locked),
+      viaHubs: [],
+    };
+  }
+  const hubs = {};
+  if (hubName) {
+    hubs[hubName] = {
+      direct: true,
+      via: [],
+      parents: [],
+      ...(lock.remote ? { remote: lock.remote } : {}),
+      ...(lock.ref ? { ref: lock.ref } : {}),
+      commit: lock.commit ?? null,
+      packs: Array.isArray(fallbackSub?.packs) ? [...fallbackSub.packs].sort() : [],
+      requiredPacks: [],
+      include: Array.isArray(fallbackSub?.include) ? [...fallbackSub.include].sort() : [],
+      exclude: Array.isArray(fallbackSub?.exclude) ? [...fallbackSub.exclude].sort() : [],
+    };
+  }
+  return {
+    version: HUB_LOCK_VERSION,
+    resolvedOrder: hubName ? [hubName] : [],
+    pulledAt: lock.pulledAt || new Date().toISOString(),
+    hubs,
+    files: nextFiles,
+  };
+}
+
+// Explicit v1/v2 -> v3 migration for project or global config, local.json, and hub-lock.json.
+export function migrateConfig({
+  repoRoot = null,
+  scope = 'project',
+  dryRun = true,
+  env = process.env,
+} = {}) {
+  const isGlobal = scope === 'global';
+  const changes = [];
+  const warnings = [];
+
+  if (isGlobal) {
+    const cfgFile = globalConfigPath(env);
+    const lockFile = globalHubLockPath(env);
+    if (!fs.existsSync(cfgFile)) {
+      return {
+        ok: false,
+        scope: 'global',
+        dryRun,
+        error: `Global config "${cfgFile}" does not exist. Run rulebook init --global first.`,
+      };
+    }
+
+    const rawCfg = JSON.parse(fs.readFileSync(cfgFile, 'utf8'));
+    const legacyHub = rawCfg.global?.hub ? normalizeHubSubscription(rawCfg.global.hub) : null;
+    const existingHubs = normalizeHubSubscriptions(rawCfg.global?.hubs);
+    const mergedHubs = [...existingHubs];
+    if (legacyHub && !mergedHubs.some((h) => h.name && h.name === legacyHub.name)) {
+      mergedHubs.push(legacyHub);
+    }
+
+    const cfgNeedsUpdate = rawCfg.version !== CONFIG_VERSION || rawCfg.global?.hub !== undefined;
+    const nextCfg = normalizeGlobalConfig({
+      ...rawCfg,
+      version: CONFIG_VERSION,
+      pluginVersion: PLUGIN_VERSION,
+      global: {
+        ...(rawCfg.global || {}),
+        hubs: mergedHubs,
+      },
+    });
+
+    if (cfgNeedsUpdate) {
+      changes.push({
+        file: cfgFile,
+        action: 'migrate_config_v3',
+        fromVersion: rawCfg.version ?? 1,
+        toVersion: CONFIG_VERSION,
+        migratedHubCount: mergedHubs.length,
+      });
+    }
+
+    const rawLock = readHubLockAt(lockFile);
+    const nextLock = upgradeHubLockV1ToV2(rawLock, legacyHub);
+    if (nextLock) {
+      changes.push({
+        file: lockFile,
+        action: 'migrate_hub_lock_v2',
+        fromVersion: rawLock.version ?? 1,
+        toVersion: HUB_LOCK_VERSION,
+      });
+    }
+
+    if (!dryRun) {
+      if (cfgNeedsUpdate) saveGlobalConfig(nextCfg, env);
+      if (nextLock) fs.writeFileSync(lockFile, `${JSON.stringify(nextLock, null, 2)}\n`, 'utf8');
+    }
+
+    return {
+      ok: true,
+      scope: 'global',
+      dryRun,
+      alreadyCurrent: changes.length === 0,
+      changes,
+      warnings,
+      config: nextCfg,
+    };
+  }
+
+  if (!repoRoot) {
+    return { ok: false, scope: 'project', dryRun, error: 'repoRoot is required for project config migration' };
+  }
+
+  const root = path.resolve(repoRoot);
+  const cfgFile = configPath(root);
+  const locFile = localConfigPath(root);
+  const lockFile = hubLockPath(root);
+
+  if (!fs.existsSync(cfgFile)) {
+    return {
+      ok: false,
+      scope: 'project',
+      repoRoot: root,
+      dryRun,
+      error: `Project config "${cfgFile}" does not exist. Run rulebook init first.`,
+    };
+  }
+
+  const rawCfg = JSON.parse(fs.readFileSync(cfgFile, 'utf8'));
+  const legacyHub = rawCfg.hub ? normalizeHubSubscription(rawCfg.hub) : null;
+  const existingHubs = normalizeHubSubscriptions(rawCfg.hubs);
+  const mergedHubs = [...existingHubs];
+  if (legacyHub && !mergedHubs.some((h) => h.name && h.name === legacyHub.name)) {
+    mergedHubs.push(legacyHub);
+  }
+
+  const cfgNeedsUpdate = rawCfg.version !== CONFIG_VERSION || rawCfg.hub !== undefined;
+  const nextCfg = normalizeConfig({
+    ...rawCfg,
+    version: CONFIG_VERSION,
+    pluginVersion: PLUGIN_VERSION,
+    hubs: mergedHubs,
+  });
+
+  if (cfgNeedsUpdate) {
+    changes.push({
+      file: `${RULES_DIR_NAME}/${CONFIG_FILE_NAME}`,
+      action: 'migrate_config_v3',
+      fromVersion: rawCfg.version ?? 1,
+      toVersion: CONFIG_VERSION,
+      migratedHubCount: mergedHubs.length,
+    });
+  }
+
+  // Migrate .rules/local.json hubLocalPath -> hubLocalPaths
+  let nextLocal = null;
+  if (fs.existsSync(locFile)) {
+    try {
+      const rawLocal = JSON.parse(fs.readFileSync(locFile, 'utf8'));
+      if (rawLocal && typeof rawLocal === 'object' && typeof rawLocal.hubLocalPath === 'string') {
+        const hubName = legacyHub?.name || mergedHubs[0]?.name || path.basename(rawLocal.hubLocalPath);
+        const hubLocalPaths = {
+          ...(rawLocal.hubLocalPaths && typeof rawLocal.hubLocalPaths === 'object' ? rawLocal.hubLocalPaths : {}),
+          [hubName]: rawLocal.hubLocalPath,
+        };
+        const rest = { ...rawLocal };
+        delete rest.hubLocalPath;
+        nextLocal = { ...rest, hubLocalPaths };
+        changes.push({
+          file: `${RULES_DIR_NAME}/${LOCAL_CONFIG_FILE_NAME}`,
+          action: 'migrate_local_paths',
+          hubName,
+        });
+      }
+    } catch {
+      warnings.push(`Could not parse ${RULES_DIR_NAME}/${LOCAL_CONFIG_FILE_NAME}; left unchanged`);
+    }
+  }
+
+  const rawLock = readHubLockAt(lockFile);
+  const nextLock = upgradeHubLockV1ToV2(rawLock, legacyHub);
+  if (nextLock) {
+    changes.push({
+      file: `${RULES_DIR_NAME}/${HUB_LOCK_FILE_NAME}`,
+      action: 'migrate_hub_lock_v2',
+      fromVersion: rawLock.version ?? 1,
+      toVersion: HUB_LOCK_VERSION,
+    });
+  }
+
+  if (!dryRun) {
+    if (cfgNeedsUpdate) saveProjectConfig(root, nextCfg);
+    if (nextLocal) saveProjectLocalConfig(root, nextLocal);
+    if (nextLock) fs.writeFileSync(lockFile, `${JSON.stringify(nextLock, null, 2)}\n`, 'utf8');
+  }
+
+  return {
+    ok: true,
+    scope: 'project',
+    repoRoot: root,
+    dryRun,
+    alreadyCurrent: changes.length === 0,
+    changes,
+    warnings,
+    config: nextCfg,
+  };
 }

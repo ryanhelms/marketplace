@@ -385,8 +385,18 @@ export function validateDeployConfig({
     const rulesCfg = readJson(rulesConfigPath);
     if (!rulesCfg || rulesCfg.__parseError) {
       warnings.push('Rulebook not initialized (.rules/config.json missing)');
-    } else if (rulesCfg.hub?.name !== (deployCfg.rulebook?.hub || 'plugin-rulebook-hub')) {
-      warnings.push(`Rulebook hub is "${rulesCfg.hub?.name || 'none'}", expected "${deployCfg.rulebook?.hub || 'plugin-rulebook-hub'}"`);
+    } else {
+      const expectedHub = deployCfg.rulebook?.hub || 'plugin-site-rulebook-hub';
+      const isLegacyConfig = (rulesCfg.version ?? 1) < 3 || Object.prototype.hasOwnProperty.call(rulesCfg, 'hub');
+      const configuredHubs = Array.isArray(rulesCfg.hubs)
+        ? rulesCfg.hubs.filter((h) => h && h.enabled !== false && h.name).map((h) => h.name)
+        : (rulesCfg.hub?.name ? [rulesCfg.hub.name] : []);
+      if (isLegacyConfig) {
+        warnings.push('Rulebook .rules/config.json uses legacy v1/v2 format — run `rulebook config migrate --repo . --apply` to upgrade to v3 (hubs[])');
+      }
+      if (!configuredHubs.includes(expectedHub)) {
+        warnings.push(`Rulebook hub is "${configuredHubs.join(', ') || 'none'}", expected "${expectedHub}"`);
+      }
     }
     if (fs.existsSync(embeddedSyncPath)) {
       try {

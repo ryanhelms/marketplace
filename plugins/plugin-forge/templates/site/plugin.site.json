@@ -47,8 +47,8 @@
     },
     {
       "kind": "rules",
-      "name": "plugin-rulebook-hub",
-      "summary": "Preinstalled .rules/ synced to shared git, UI, and deploy rules."
+      "name": "plugin-site-rulebook-hub",
+      "summary": "Preinstalled .rules/ synced to shared docs-parity, pre-commit, UI, and deploy rules."
     },
     {
       "kind": "deploy",

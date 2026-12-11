@@ -1,0 +1,33 @@
+{
+  "spiVersion": "0.2",
+  "plugin": "rulebook",
+  "version": "0.4.1",
+  "provides": [
+    {
+      "contract": "policy-guard@1",
+      "contractVersion": "1.0.0",
+      "id": "rulebook-execpolicy",
+      "priority": 100,
+      "stage": "policy",
+      "features": ["evaluate-command", "evaluate-network", "compound-shell"],
+      "transports": ["exec"]
+    }
+  ],
+  "consumes": [
+    {
+      "contract": "harness-discovery@1",
+      "contractRange": "^1.0.0",
+      "cardinality": "singleton",
+      "required": false,
+      "requiredFeatures": ["detect", "resolve-homes"],
+      "optionalFeatures": ["workspace-scan", "watch-events", "echo-suppression"],
+      "fallback": "builtin-marker-discovery"
+    }
+  ],
+  "subscribes": [
+    {
+      "contract": "harness-discovery@1",
+      "events": ["instruction.changed", "policy.changed"]
+    }
+  ]
+}

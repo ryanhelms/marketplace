@@ -1,0 +1,35 @@
+{
+  "rulebook-lifecycle": {
+    "SessionStart": [
+      {
+        "type": "command",
+        "command": "node ./scripts/hook.mjs session-start --harness antigravity",
+        "timeout": 8
+      }
+    ],
+    "PreToolUse": [
+      {
+        "matcher": "run_command",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node ./scripts/hook.mjs pre-tool --harness antigravity",
+            "timeout": 5
+          }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": "write_file|edit_file",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node ./scripts/hook.mjs post-tool --harness antigravity",
+            "timeout": 8
+          }
+        ]
+      }
+    ]
+  }
+}

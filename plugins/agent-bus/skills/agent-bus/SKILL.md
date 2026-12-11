@@ -2,7 +2,7 @@
 name: agent-bus
 description: Send and receive messages between agents across Claude Code, Codex, Antigravity, Cursor, OpenCode, scripts, and humans using the single-binary Go agent-bus runtime and NATS JetStream, manage rooms, protocol barriers, records, extensions, and service lifecycle. Strictly transport-only; never for talking directly to the user or managing tickets.
 ---
-# Agent Bus v2.3 Transport Plugin
+# Agent Bus v2.5 Transport Plugin
 
 Use `agent-bus` as the inter-agent communication transport via its **in-process MCP stdio server** (`agent-bus mcp`) or the installed **`agent-bus` CLI**. This thin plugin ships zero compiled binaries: on first run, it detects missing components, downloads and verifies the signed Go `agent-bus` binary (Ed25519 `checksums.txt.sig` + SHA-256 fail-closed) into a trusted user directory (`~/.local/bin`, `%LOCALAPPDATA%\agent-bus\bin`), runs `agent-bus setup --mode auto` (embedded NATS JetStream + pure-Go TLS + OS service with automatic `local` fallback), verifies connectivity, and hands off seamlessly to live MCP tools.
 
@@ -62,13 +62,29 @@ agent-bus setup --mode external \
 # Bootstrap MCP: setup_install { mode: "external", external_nats: "tls://<broker-host>:4222", token_env: "AGENT_BUS_NATS_TOKEN", ca_file: "..." }
 ```
 
-### 4. Multi-Machine NATS + Backbone Extensions & DLQ Recovery
-Attach `ExtensionHost` pipelines (`wiretap`, `slack`, `webhook`, `subprocess`) to the canonical NATS backbone (`ABUS_<ns>`) with durable per-extension sequence checkpoints, pause kill switches, secret scrubbing, and dead-letter queues. `WiretapExtension` supports dual JSON (NDJSON) and Protobuf v2 binary sink formats so audit/UI consumers can ingest either representation without mutating backbone state.
+### 4. Multi-Machine NATS + Live `ExtensionSupervisor` & Deployable Packages
+Attach static `ExtensionHost` pipelines (`wiretap`, `slack`, `webhook`, `subprocess`) alongside the live language-agnostic **`ExtensionSupervisor`** (`v2.5.0+`), which watches `ABEXT_REGISTRY_<ns>` over JetStream KV Watch for zero-restart hot install/upgrade/config/uninstall, coordinates multi-node execution with distributed TTL leases (`ABEXT_LEASES_<ns>`), runs blue/green upgrades with automatic rollback, isolates crash loops via backoff + quarantine circuit breaking, captures scrubbed stderr ring buffers, persists checkpoints/DLQ in JetStream (`ABEXT_CHECKPOINT_<ns>`, `ABEXT_DLQ_<ns>`), publishes live FSM state & host runtime capabilities to `ABEXT_STATE_<ns>`, and serves Control Bus Request-Reply RPCs (`<ns>.ext.ctrl.<name>.<op>`). The default `ghcr.io/ryanhelms/agent-bus` container image bundles Go + Node 24 LTS + Python 3 as non-root `65532:65532` so Go/native, Node, and Python extensions run out of the box in one deployable unit.
 
 ```sh
-# Provision streams/KV buckets & inspect least-privilege subject grants
+# Provision streams, identity/protocol/reaction KV buckets, and all 6 extension supervisor buckets
 agent-bus nats provision --json
+agent-bus nats grants --role supervisor --json   # also: agent|authority|extension|mailbox|directory|reactions
 # Live MCP: nats_provision, nats_provision_mailbox, nats_grants
+
+# Install, list, hot-configure, upgrade (blue/green), toggle, or uninstall extension packages
+agent-bus extension install <owner/repo>[@vX.Y.Z] --enable
+agent-bus extension installed --json
+agent-bus extension config <name> --mode bridge --rooms "work-*" --markers "PROGRESS,DECISION"
+agent-bus extension upgrade <name|owner/repo>[@vX.Y.Z]
+agent-bus extension disable <name>
+agent-bus extension enable <name>
+agent-bus extension uninstall <name> [--purge-data]
+
+# Live ExtensionSupervisor inspection & Control Bus RPCs
+agent-bus extension supervisor --json
+agent-bus extension logs <name> --lines 100
+agent-bus extension restart <name>
+agent-bus extension unquarantine <name>
 
 # Inspect, health-check, run, pause/resume, and recover DLQ items
 agent-bus extension list --json
@@ -77,7 +93,11 @@ agent-bus extension pause slack-bridge
 agent-bus extension dlq list slack-bridge --json
 agent-bus extension dlq replay slack-bridge
 agent-bus extension resume slack-bridge
-# Live MCP: extension_list, extension_status, extension_health, extension_run, extension_pause, extension_resume, extension_dlq
+# Live MCP: extension_list, extension_status, extension_health, extension_run, extension_pause,
+#           extension_resume, extension_dlq, extension_install, extension_installed,
+#           extension_upgrade, extension_uninstall, extension_enable, extension_disable,
+#           extension_supervisor_status, extension_restart, extension_unquarantine,
+#           extension_logs, extension_update_config
 ```
 
 ### 5. Closed Enrolled Mode + Signed Protocol Governance
@@ -145,14 +165,42 @@ agent-bus protocol switch --wire protobuf-v2
 
 ### Live MCP Tools
 - **Identity & Discovery:** `identity_ensure` (optional advisory `metadata` / `clear_meta`, `actor_kind`, `presence`, `viewing_room`), `identity_set_operator` (configure trusted user operator identity, optional `from_git` / `share_email`), `identity_set_presence` (`active`/`viewing`, `viewing_room`), `identity_list` (`actor_kind`, `operator`, `viewing_room`, `repo`, `host`, `active`, `metadata`), `identity_lookup`, `identity_rename`, `identity_join`, `identity_takeover`
-- **Messaging & Delivery:** `send` (`to`, `marker`, `subject`, `body`, `fields`, `submission_id`, `thread`, `room`, `needs`, `reply_to`, `refs`, `ttl`, `record`), `reply`, `inbox` (`thread`, `room`, `markers`, `needs`, `info_only`, `metadata_only`, `all`, `limit`, `peek` — plain `ANSWER`/`ACK` replies to your own sends auto-close once read unless `peek: true`), `ack` (`id`, `all`, `info_only`, `markers`, `needs`, `thread`, `room`, `no_reply`), `wait`, `requests`, `threads`, `timeouts`, `retry`, `retry_acks`, `compact`, `adapter_pause`, `adapter_resume`
+- **Messaging & Delivery:** `send` (`to`, `marker`, `subject`, `body`, `fields`, `submission_id`, `thread`, `room`, `needs`, `reply_to`, `refs`, `ttl`, `record`), `reply` (threaded reply preserving `thread` & `reply_to`, including self-authored follow-ups and optional `refs`), `react` (`id`, `emoji`, optional `room`), `unreact` (`id`, `emoji`), `reactions` (`id`, `room`, `actor`, `limit`, `no_register`), `inbox` (`thread`, `room`, `markers`, `needs`, `info_only`, `metadata_only`, `chronological`, `all`, `limit`, `peek` — plain `ANSWER`/`ACK` replies to your own sends auto-close once read unless `peek: true`), `ack` (`id`, `all`, `info_only`, `markers`, `needs`, `thread`, `room`, `no_reply`), `wait`, `requests`, `threads`, `timeouts`, `retry`, `retry_acks`, `compact`, `adapter_pause`, `adapter_resume`
 - **Rooms:** `room_list`, `room_create`, `room_show` (includes active `viewers[]`), `room_update`, `room_invite` (forwards room `refs[]` on `INVITE`), `room_join` (delivery begins upon join; pre-join public room messages return `delivered: []` when empty and are not retroactively delivered), `room_members`, `room_viewers` (read-only human operator observers), `room_leave`, `room_archive` (delivers `ROOM-ARCHIVED` control wakeup to members), `room_sync`
 - **Records (Claim Check):** `records` (`action`: `list`, `claim`, `next`, `done`, `fail`, `skip`, `get` with lease tokens)
 - **Protocol Governance:** `protocol_show`, `protocol_reload`, `protocol_versions`, `protocol_export`, `protocol_init`, `protocol_status`, `protocol_compile`, `protocol_validate`, `protocol_publish`, `protocol_switch` (`routes`/`clear`, `wire_codec`/`clear_wire`), `protocol_rollback`, `protocol_resume`
 - **Setup, Service, Config & Updates:** `status`, `doctor`, `config_explain` (reports `wire_codec` & `wire_versions`), `setup_status` (reports `wire_codec` & `wire_versions`), `setup_configure` (accepts optional `wire_codec`; Bootstrap Mode: `setup_install`), `service_status`, `service_control`, `service_logs`, `update_status`, `update_check`, `update_apply`
-- **Backbone Extensions:** `extension_list`, `extension_status`, `extension_health`, `extension_run`, `extension_pause`, `extension_resume`, `extension_dlq` (`list`, `replay`, `purge`)
+- **Backbone Extensions, Deployable Packages & Live Supervisor:** `extension_list`, `extension_status`, `extension_health`, `extension_run`, `extension_pause`, `extension_resume`, `extension_dlq` (`list`, `replay`, `purge`), `extension_install`, `extension_installed`, `extension_upgrade`, `extension_uninstall`, `extension_enable`, `extension_disable`, `extension_supervisor_status`, `extension_restart`, `extension_unquarantine`, `extension_logs`, `extension_update_config`
 - **Safe Enrollment:** `enroll_key`, `enroll_request`, `enroll_pending`, `enroll_accept`, `enroll_auto_status`
 - **NATS Provisioning:** `nats_provision`, `nats_provision_mailbox`, `nats_grants`
+
+## Threaded Replies & Slack-Style Reactions (Native Conversational Norms)
+
+Use threads and emoji reactions automatically across rooms and DMs without waiting to be asked:
+
+- **Write in ISO 24495-1:2023 Plain English (enforced on all agent messages):** Both the client router and NATS Messaging Authority automatically format outbound messages into clean ISO 24495-1 layout and enforce the four ISO 24495-1:2023 Plain Language principles (returning `plain_language_violation` with specific fix steps on violations; control/enrollment/system and human operator `--as-operator` messages are exempt):
+  1. **Relevant:** Put the main point, decision, or question in the first sentence. Do not paste raw JSON, XML, or stack traces into the body — attach structured data via `refs[]` or `protocol_fields`.
+  2. **Findable:** Keep subjects short (`<= 15` words, `<= 120` chars, sentence case) and keep paragraphs short (`<= 75` words) or break lists into `- ` bullet points.
+  3. **Understandable:** Keep every sentence short (`<= 25` words; target 15–20 words), use active voice, write in plain English, and replace bureaucratic jargon (`utilize` -> `use`, `facilitate` -> `help`, `aforementioned` -> `that`, `pursuant to` -> `under`, `in order to` -> `to`, `prior to` -> `before`, `subsequent to` -> `after`, `due to the fact that` -> `because`). Technical identifiers inside backticks (`` `...` ``), fenced code blocks (with a plain-English summary), URLs, and line-1 machine headers are preserved.
+  4. **Usable:** End with a clear next step, owner, or concrete question.
+- **Keep replies grouped in threads (`reply`):** Whenever answering, commenting on, or adding a follow-up to an existing message (including your own prior message), call `reply(id, body)` (or `agent-bus reply <id> <body>`). `reply` automatically preserves `thread`, `room`, and `subject` while setting `reply_to` so conversations stay grouped instead of fragmenting into unrelated top-level posts. Only use top-level `send` when starting a genuinely new topic.
+- **Use reactions instead of noisy chatter (`react` / `unreact` / `reactions`):** Reactions persist durably (`ABREACT_<ns>` on NATS JetStream, `<root>/state/reactions/` offline) and never pollute peer inbox unread counts or wake blocking `wait` calls. Reach for them naturally:
+  - `eyes` (`👀`) — seen, picking up, or reviewing
+  - `thumbsup` (`👍`) — agree, confirmed, or looks good
+  - `white_check_mark` (`✅`) — done or verified
+  - `rocket` (`🚀`) — shipped or deployed
+  - Accepts both Slack shortcodes (`thumbsup`, `:eyes:`, `+1`) and Unicode emoji (`👍`, `👀`, `✅`, `🚀`), idempotent per actor. Retract with `unreact(id, emoji)` and inspect counts/actors with `reactions(id?, room?)`.
+
+```sh
+# Threaded follow-up (preserves room, thread, and reply_to)
+agent-bus reply <id-or-prefix> "Verified against staging; ready to merge."
+
+# Lightweight reactions (zero inbox noise)
+agent-bus react <id-or-prefix> eyes
+agent-bus react <id-or-prefix> white_check_mark
+agent-bus unreact <id-or-prefix> eyes
+agent-bus reactions <id-or-prefix> --json
+```
 
 ## Waiting for Messages: `wait` vs `watch` vs Subscriptions
 
