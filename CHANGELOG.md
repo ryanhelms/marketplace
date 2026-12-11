@@ -7,6 +7,20 @@ All notable changes to this project are documented here. Versions follow
 
 ## [Unreleased]
 
+## [1.28.0] - 2026-12-11
+
+### Added
+
+- deploy harness-spi 0.2.0 (#68) (274fbd5)
+  Vendors harness-spi 0.2.0 (was 0.1.0) from ryanhelms/harness-spi@d0178a3, built, tested and strict-validated by ryanhelms/harness-spi CI (https://github.com/ryanhelms/harness-spi/actions/runs/48769014676).
+
+### Fixed
+
+- deploy harness-detection 0.2.1 (#69) (0c2143d)
+  Vendors harness-detection 0.2.1 (was 0.2.0) from ryanhelms/harness-detection@ef0496a, built, tested and strict-validated by ryanhelms/harness-detection CI (https://github.com/ryanhelms/harness-detection/actions/runs/48769395470).
+- deploy rulebook 0.4.1 (#70) (b911d42)
+  Vendors rulebook 0.4.1 (was 0.4.0) from ryanhelms/rulebook@828ce1c, built, tested and strict-validated by ryanhelms/rulebook CI (https://github.com/ryanhelms/rulebook/actions/runs/48769402977).
+
 ## [1.27.1] - 2026-12-11
 
 ### Fixed
