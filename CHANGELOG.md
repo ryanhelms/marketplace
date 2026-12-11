@@ -7,6 +7,13 @@ All notable changes to this project are documented here. Versions follow
 
 ## [Unreleased]
 
+## [1.31.0] - 2026-12-11
+
+### Added
+
+- deploy harness-spi 0.4.0 (#72) (8484805)
+  Vendors harness-spi 0.4.0 (was 0.3.0) from ryanhelms/harness-spi@af780fc, built, tested and strict-validated by ryanhelms/harness-spi CI (https://github.com/ryanhelms/harness-spi/actions/runs/48776223293).
+
 ## [1.30.0] - 2026-12-11
 
 ### Added
