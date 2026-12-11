@@ -1,8 +1,8 @@
 #!/usr/bin/env node
 // Unified lifecycle hook runner for Claude Code (hooks/hooks.json) and Google Antigravity (hooks.json):
-//   - session-start: idempotent global + workspace bootstrap & drift auto-absorb
-//   - post-tool:     detects direct edits to native harness files -> auto-absorbs + notifies user
-//   - pre-tool:      deterministic canonical Policy enforcement (command & network rules)
+//   - session-start: idempotent global + workspace bootstrap & drift auto-absorb (fail-open)
+//   - post-tool:     detects direct edits to native harness files -> auto-absorbs + notifies user (fail-open)
+//   - pre-tool:      deterministic Policy Guard via policy-guard@1 SPI pipeline (fail-closed)
 import fs from 'node:fs';
 import path from 'node:path';
 import { absorbHarnessChanges } from '../lib/adopt.mjs';
@@ -14,6 +14,15 @@ import {
   evaluateNetworkAgainstPolicies,
   loadEffectivePolicies,
 } from '../lib/policy.mjs';
+import { evaluatePolicyGuardPipeline } from '../lib/spi-port.mjs';
+
+function parseCliArgs(argv = process.argv.slice(2)) {
+  const [event, ...rest] = argv;
+  let harness = 'claude';
+  const hIdx = rest.indexOf('--harness');
+  if (hIdx !== -1 && rest[hIdx + 1]) harness = rest[hIdx + 1];
+  return { event, harness };
+}
 
 function readStdinSafe() {
   try {
@@ -24,12 +33,15 @@ function readStdinSafe() {
   }
 }
 
-function parseHookInput() {
+function parseHookInput({ strict = false } = {}) {
   const raw = readStdinSafe();
   if (!raw) return {};
   try {
     return JSON.parse(raw);
-  } catch {
+  } catch (err) {
+    if (strict) {
+      throw new Error(`Invalid hook JSON payload: ${err.message}`);
+    }
     return {};
   }
 }
@@ -50,13 +62,69 @@ function emitContext(harness, eventName, text) {
   }
 }
 
-function main() {
-  const [event, ...rest] = process.argv.slice(2);
-  let harness = 'claude';
-  const hIdx = rest.indexOf('--harness');
-  if (hIdx !== -1 && rest[hIdx + 1]) harness = rest[hIdx + 1];
+function emitPreToolDecision(harness, decision, reason) {
+  const normalized = decision === 'prompt' ? 'ask' : decision;
+  if (normalized !== 'deny' && normalized !== 'ask') return;
+  if (harness === 'claude') {
+    process.stdout.write(
+      `${JSON.stringify({
+        hookSpecificOutput: {
+          hookEventName: 'PreToolUse',
+          permissionDecision: normalized,
+          permissionDecisionReason: reason,
+        },
+      })}\n`,
+    );
+  } else {
+    process.stdout.write(`${JSON.stringify({ decision: normalized, reason })}\n`);
+  }
+}
 
-  const payload = parseHookInput();
+function createLocalPolicyEvaluator(repoRoot) {
+  return (op, params) => {
+    const loaded = loadEffectivePolicies({ repoRoot });
+    if (loaded.errors.length > 0) {
+      throw new Error(`Failed to load canonical policies: ${loaded.errors.join('; ')}`);
+    }
+    if (loaded.policies.length === 0) {
+      return { decision: 'allow', reason: null, ruleId: null };
+    }
+    const evalRes =
+      op === 'evaluate-command'
+        ? evaluateCommandAgainstPolicies(params.command, loaded.policies)
+        : op === 'evaluate-network'
+          ? evaluateNetworkAgainstPolicies(params.url, loaded.policies)
+          : null;
+    if (!evalRes || !evalRes.matched) {
+      return { decision: 'allow', reason: null, ruleId: null };
+    }
+    const topMatch = evalRes.matches.find((m) => m.decision === evalRes.decision) || evalRes.matches[0];
+    const mappedDecision = evalRes.decision === 'prompt' ? 'ask' : evalRes.decision === 'default' ? 'allow' : evalRes.decision;
+    return {
+      decision: mappedDecision,
+      reason: topMatch?.justification || null,
+      ruleId: topMatch?.policyId || null,
+    };
+  };
+}
+
+function formatPreToolReason(verdict) {
+  if (verdict.failClosed) {
+    return verdict.reason || 'Policy guard pipeline failed closed';
+  }
+  if (verdict.provider === 'rulebook-execpolicy' && verdict.ruleId) {
+    return verdict.reason
+      ? `Rulebook policy "${verdict.ruleId}": ${verdict.reason}`
+      : `Rulebook policy "${verdict.ruleId}" enforced decision "${verdict.decision}"`;
+  }
+  if (verdict.reason) {
+    return verdict.provider ? `[${verdict.provider}] ${verdict.reason}` : verdict.reason;
+  }
+  return `Policy guard "${verdict.provider || 'policy-guard@1'}" enforced decision "${verdict.decision}"`;
+}
+
+function main({ event, harness }) {
+  const payload = parseHookInput({ strict: event === 'pre-tool' });
   const cwd = payload.cwd || process.cwd();
   const repoRoot = resolveRepoRoot(cwd);
 
@@ -90,63 +158,49 @@ function main() {
   if (event === 'pre-tool') {
     const toolName = String(payload.tool_name || payload.tool || '').toLowerCase();
     const input = payload.tool_input || payload.input || {};
-    const loaded = loadEffectivePolicies({ repoRoot });
-    if (loaded.policies.length === 0) return;
-
-    let evalRes = null;
     const cmd = input.command || input.CommandLine || null;
     const url = input.url || input.Url || null;
 
+    let op = null;
+    let params = null;
     if (cmd && (toolName === '' || toolName.includes('bash') || toolName.includes('command') || toolName.includes('shell'))) {
-      evalRes = evaluateCommandAgainstPolicies(cmd, loaded.policies);
+      op = 'evaluate-command';
+      params = { command: String(cmd), cwd, harness };
     } else if (url && (toolName.includes('fetch') || toolName.includes('web') || toolName.includes('url'))) {
-      evalRes = evaluateNetworkAgainstPolicies(url, loaded.policies);
+      op = 'evaluate-network';
+      params = { url: String(url), method: String(input.method || 'GET'), harness };
     }
+    if (!op) return;
 
-    if (!evalRes || !evalRes.matched) return;
-    const topMatch = evalRes.matches.find((m) => m.decision === evalRes.decision) || evalRes.matches[0];
-    const reason = topMatch.justification
-      ? `Rulebook policy "${topMatch.policyId}": ${topMatch.justification}`
-      : `Rulebook policy "${topMatch.policyId}" enforced decision "${evalRes.decision}"`;
+    const pipelineRes = evaluatePolicyGuardPipeline({
+      op,
+      params,
+      workspaceRoot: repoRoot,
+      failMode: 'fail-closed',
+      localEvaluator: createLocalPolicyEvaluator(repoRoot),
+    });
 
-    if (evalRes.decision === 'deny') {
-      if (harness === 'claude') {
-        process.stdout.write(
-          `${JSON.stringify({
-            hookSpecificOutput: {
-              hookEventName: 'PreToolUse',
-              permissionDecision: 'deny',
-              permissionDecisionReason: reason,
-            },
-          })}\n`,
-        );
-      } else {
-        process.stdout.write(`${JSON.stringify({ decision: 'deny', reason })}\n`);
-      }
+    const verdict = pipelineRes?.verdict;
+    if (!verdict || !['allow', 'ask', 'deny'].includes(verdict.decision)) {
+      emitPreToolDecision(harness, 'deny', 'Policy guard pipeline returned no valid verdict (fail-closed)');
       return;
     }
 
-    if (evalRes.decision === 'prompt') {
-      if (harness === 'claude') {
-        process.stdout.write(
-          `${JSON.stringify({
-            hookSpecificOutput: {
-              hookEventName: 'PreToolUse',
-              permissionDecision: 'ask',
-              permissionDecisionReason: reason,
-            },
-          })}\n`,
-        );
-      } else {
-        process.stdout.write(`${JSON.stringify({ decision: 'ask', reason })}\n`);
-      }
+    if (verdict.decision === 'deny' || verdict.decision === 'ask') {
+      emitPreToolDecision(harness, verdict.decision, formatPreToolReason(verdict));
     }
   }
 }
 
+const { event, harness } = parseCliArgs();
 try {
-  main();
-} catch {
-  // Hooks fail open on unexpected internal errors to avoid deadlocking sessions
+  main({ event, harness });
+} catch (err) {
+  if (event === 'pre-tool') {
+    // PreToolUse MUST fail closed so unexpected hook/provider errors never silently allow unsafe actions
+    emitPreToolDecision(harness, 'deny', `PreToolUse hook failed closed: ${err?.message || String(err)}`);
+    process.exit(0);
+  }
+  // SessionStart & PostToolUse fail open on unexpected internal errors to avoid deadlocking sessions
   process.exit(0);
 }

@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { parseFrontmatter, VALID_HARNESSES } from './frontmatter.mjs';
+import { resolveHarnessHomesFromSpi } from './spi-port.mjs';
 
 export const RULES_DIR_NAME = '.rules';
 export const CONFIG_FILE_NAME = 'config.json';
@@ -221,83 +222,30 @@ export function globalLastNoticePath(env = process.env) {
 }
 
 export function resolveHarnessHomes(env = process.env) {
-  const home = path.resolve(env.HOME || env.USERPROFILE || os.homedir());
-  let spiHarnesses = null;
-  const expandTildeLocal = (v) => {
-    if (typeof v !== 'string') return v;
-    if (v === '~') return home;
-    if (v.startsWith('~/') || v.startsWith('~\\')) return path.join(home, v.slice(2));
-    return v;
-  };
-  try {
-    const bindEnv = env.HARNESS_SPI_BIND_HARNESS_DISCOVERY_V1
-      ? String(env.HARNESS_SPI_BIND_HARNESS_DISCOVERY_V1).trim()
-      : null;
-    if (bindEnv !== 'builtin' && bindEnv !== 'disabled') {
-      const spiHome = env.HARNESS_SPI_HOME
-        ? path.resolve(env.HARNESS_SPI_HOME)
-        : env.XDG_CONFIG_HOME
-          ? path.join(path.resolve(env.XDG_CONFIG_HOME), 'harness-spi')
-          : path.join(home, '.config', 'harness-spi');
-      const userBindingsFile = path.join(spiHome, 'bindings.json');
-      const userBindings = fs.existsSync(userBindingsFile)
-        ? JSON.parse(fs.readFileSync(userBindingsFile, 'utf8'))
-        : null;
-      const userPin = userBindings?.contracts?.['harness-discovery@1']?.provider || null;
-      const disabled = new Set(userBindings?.contracts?.['harness-discovery@1']?.disabled || []);
-      const provDir = path.join(spiHome, 'contracts', 'harness-discovery@1', 'providers');
-      if (userPin !== 'builtin' && userPin !== 'disabled' && fs.existsSync(provDir)) {
-        const candidates = [];
-        for (const ent of fs.readdirSync(provDir, { withFileTypes: true })) {
-          if (!ent.isFile() || !ent.name.endsWith('.json')) continue;
-          const desc = JSON.parse(fs.readFileSync(path.join(provDir, ent.name), 'utf8'));
-          if (!desc || desc.enabled === false || !desc.id || desc.contract !== 'harness-discovery@1') continue;
-          if (disabled.has(desc.id)) continue;
-          candidates.push(desc);
-        }
-        candidates.sort((a, b) => Number(b.priority ?? 100) - Number(a.priority ?? 100) || a.id.localeCompare(b.id));
-        const chosen =
-          (bindEnv ? candidates.find((c) => c.id === bindEnv) : null) ||
-          (userPin ? candidates.find((c) => c.id === userPin) : null) ||
-          candidates[0] ||
-          null;
-        if (chosen) {
-          const stateCfg = chosen.transport === 'state' ? chosen.state : chosen.transports?.state;
-          const staticCfg = chosen.transport === 'static' ? chosen.static : chosen.transports?.static;
-          if (stateCfg?.registryFile) {
-            const rf = expandTildeLocal(stateCfg.registryFile);
-            if (fs.existsSync(rf)) {
-              const parsed = JSON.parse(fs.readFileSync(rf, 'utf8'));
-              if (parsed?.harnesses && typeof parsed.harnesses === 'object') spiHarnesses = parsed.harnesses;
-            }
-          }
-          if (!spiHarnesses && staticCfg) {
-            if (staticCfg['resolve-homes']?.homes) {
-              spiHarnesses = Object.fromEntries(
-                Object.entries(staticCfg['resolve-homes'].homes).map(([k, v]) => [k, { configDir: v }]),
-              );
-            } else if (staticCfg.detect?.harnesses) {
-              spiHarnesses = staticCfg.detect.harnesses;
-            }
-          }
-        }
-      }
-    }
-  } catch {
-    // fallback to standard defaults
+  // Guard with typeof so standalone `.rules/sync.mjs` (which strips imports) still evaluates safely.
+  if (typeof resolveHarnessHomesFromSpi === 'function') {
+    const res = resolveHarnessHomesFromSpi({ env });
+    return {
+      claude: res.claude,
+      codex: res.codex,
+      antigravity: res.antigravity,
+      cursor: res.cursor,
+      copilot: res.copilot,
+      windsurf: res.windsurf,
+    };
   }
-  const fromSpi = (id) => (spiHarnesses?.[id]?.configDir ? path.resolve(expandTildeLocal(spiHarnesses[id].configDir)) : null);
+  const home = path.resolve(env.HOME || env.USERPROFILE || os.homedir());
   return {
-    claude: env.CLAUDE_CONFIG_DIR ? path.resolve(env.CLAUDE_CONFIG_DIR) : fromSpi('claude') || path.join(home, '.claude'),
-    codex: env.CODEX_HOME ? path.resolve(env.CODEX_HOME) : fromSpi('codex') || path.join(home, '.codex'),
+    claude: env.CLAUDE_CONFIG_DIR ? path.resolve(env.CLAUDE_CONFIG_DIR) : path.join(home, '.claude'),
+    codex: env.CODEX_HOME ? path.resolve(env.CODEX_HOME) : path.join(home, '.codex'),
     antigravity: env.GEMINI_CONFIG_DIR
       ? path.resolve(env.GEMINI_CONFIG_DIR)
-      : fromSpi('antigravity') || path.join(home, '.gemini', 'config'),
-    cursor: env.CURSOR_CONFIG_DIR ? path.resolve(env.CURSOR_CONFIG_DIR) : fromSpi('cursor') || path.join(home, '.cursor'),
-    copilot: env.COPILOT_CONFIG_DIR ? path.resolve(env.COPILOT_CONFIG_DIR) : fromSpi('copilot') || path.join(home, '.copilot'),
+      : path.join(home, '.gemini', 'config'),
+    cursor: env.CURSOR_CONFIG_DIR ? path.resolve(env.CURSOR_CONFIG_DIR) : path.join(home, '.cursor'),
+    copilot: env.COPILOT_CONFIG_DIR ? path.resolve(env.COPILOT_CONFIG_DIR) : path.join(home, '.copilot'),
     windsurf: env.WINDSURF_CONFIG_DIR
       ? path.resolve(env.WINDSURF_CONFIG_DIR)
-      : fromSpi('windsurf') || path.join(home, '.codeium', 'windsurf'),
+      : path.join(home, '.codeium', 'windsurf'),
   };
 }
 

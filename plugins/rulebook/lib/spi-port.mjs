@@ -1,5 +1,6 @@
-// Zero-dependency Harness SPI v0.1 IoC Consumer Port (harness-discovery@1) & Provider Registration (policy-guard@1).
-// Rulebook NEVER references any concrete discovery plugin; any provider conforming to harness-discovery@1
+// Zero-dependency Harness SPI v0.2 IoC Consumer & Pipeline Port (harness-discovery@1, policy-guard@1)
+// and Provider Registration (policy-guard@1).
+// Rulebook NEVER references any concrete discovery or guard plugin; any provider conforming to the contract
 // (static JSON, state projection, exec CLI in any language, hybrid, or in-process DI mock) plugs in seamlessly.
 import { spawnSync } from 'node:child_process';
 import crypto from 'node:crypto';
@@ -17,7 +18,11 @@ export const HARNESS_DISCOVERY_CONTRACT = 'harness-discovery@1';
 export const HARNESS_DISCOVERY_CONTRACT_RANGE = '^1.0.0';
 export const POLICY_GUARD_CONTRACT = 'policy-guard@1';
 export const POLICY_GUARD_CONTRACT_VERSION = '1.0.0';
+export const POLICY_GUARD_CONTRACT_RANGE = '^1.0.0';
 const BIND_ENV_VAR = 'HARNESS_SPI_BIND_HARNESS_DISCOVERY_V1';
+const POLICY_GUARD_BIND_ENV_VAR = 'HARNESS_SPI_BIND_POLICY_GUARD_V1';
+const DECISION_RANK = Object.freeze({ allow: 0, ask: 1, deny: 2 });
+const BUILTIN_POLICY_GUARD_ID = 'rulebook-execpolicy';
 
 const SEMVER_RE = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-([0-9A-Za-z.-]+))?(?:\+[0-9A-Za-z.-]+)?$/;
 
@@ -164,34 +169,26 @@ function getTransportCfg(desc, kind) {
   return null;
 }
 
-function resolveDiscoveryCandidate({ env = process.env, workspaceRoot = null, provider = null, contractRange = HARNESS_DISCOVERY_CONTRACT_RANGE } = {}) {
-  // Tier 1: Programmatic Constructor DI
-  if (provider && typeof provider === 'object') {
-    const ver = provider.contractVersion || '1.0.0';
-    return {
-      tier: 'injected',
-      directive: provider.id || 'injected-provider',
-      winner: { kind: 'injected', id: provider.id || 'injected-provider', contractVersion: ver, provider },
-      candidates: [{ id: provider.id || 'injected-provider', status: 'selected', tier: 'injected', contractVersion: ver, transport: 'injected' }],
-    };
-  }
-
-  // Tier 2: Environment override
-  const envVal = env[BIND_ENV_VAR] ? String(env[BIND_ENV_VAR]).trim() : null;
-  if (envVal === 'builtin' || envVal === 'disabled') {
-    return { tier: 'env', directive: envVal, winner: null, candidates: [{ id: envVal, status: 'directive', tier: 'env' }] };
-  }
-
-  // Tier 3 & 4: Workspace (ID-only) & User bindings
+function discoverContractCandidates({
+  contractId,
+  env = process.env,
+  workspaceRoot = null,
+  contractRange = '^1.0.0',
+  requiredFeatures = [],
+  optionalFeatureCheck = null,
+  bindEnvVar = null,
+  requireSyncDiscoveryTransport = false,
+} = {}) {
+  const envVal = bindEnvVar && env[bindEnvVar] ? String(env[bindEnvVar]).trim() : null;
   const wsBindFile = workspaceRoot ? readJsonSafe(path.join(path.resolve(workspaceRoot), '.harness-spi.json')) : null;
-  const wsBind = wsBindFile?.bindings?.[HARNESS_DISCOVERY_CONTRACT] || null;
+  const wsBind = wsBindFile?.bindings?.[contractId] || null;
   const userBindings = readJsonSafe(path.join(resolveSpiHome(env), 'bindings.json'));
-  const userBind = userBindings?.contracts?.[HARNESS_DISCOVERY_CONTRACT] || null;
+  const userBind = userBindings?.contracts?.[contractId] || null;
   const disabledSet = new Set([...(userBind?.disabled || []), ...(wsBind?.disabled || [])]);
   const activeRanges = [contractRange, wsBind?.contractRange, userBind?.contractRange].filter(Boolean);
+  const expectedMajor = Number(String(contractId).split('@')[1]?.split('.')[0] || 1);
 
-  // Tier 5: Auto-discover registered providers under ~/.config/harness-spi/contracts/harness-discovery@1/providers/
-  const dir = path.join(spiContractDir(HARNESS_DISCOVERY_CONTRACT, env), 'providers');
+  const dir = path.join(spiContractDir(contractId, env), 'providers');
   const eligible = [];
   const candidates = [];
 
@@ -200,11 +197,11 @@ function resolveDiscoveryCandidate({ env = process.env, workspaceRoot = null, pr
       if (!ent.isFile() || !ent.name.endsWith('.json')) continue;
       const file = path.join(dir, ent.name);
       const desc = readJsonSafe(file);
-      if (!desc || !desc.id || desc.contract !== HARNESS_DISCOVERY_CONTRACT) continue;
+      if (!desc || !desc.id || desc.contract !== contractId) continue;
 
-      const effectiveVer = desc.contractVersion ? String(desc.contractVersion).trim() : '1.0.0';
+      const effectiveVer = desc.contractVersion ? String(desc.contractVersion).trim() : `${expectedMajor}.0.0`;
       const parsedVer = parseSemverLite(effectiveVer);
-      if (!parsedVer || parsedVer.major !== 1) {
+      if (!parsedVer || parsedVer.major !== expectedMajor) {
         candidates.push({ id: desc.id, status: 'skipped', reason: 'invalid-contract-version', contractVersion: effectiveVer, transport: desc.transport });
         continue;
       }
@@ -218,7 +215,14 @@ function resolveDiscoveryCandidate({ env = process.env, workspaceRoot = null, pr
       }
       const failedRange = activeRanges.find((r) => !satisfiesRangeLite(parsedVer, r));
       if (failedRange) {
-        candidates.push({ id: desc.id, status: 'skipped', reason: 'version-mismatch', detail: `${effectiveVer} does not satisfy ${failedRange}`, contractVersion: effectiveVer, transport: desc.transport });
+        candidates.push({
+          id: desc.id,
+          status: 'skipped',
+          reason: 'version-mismatch',
+          detail: `${effectiveVer} does not satisfy ${failedRange}`,
+          contractVersion: effectiveVer,
+          transport: desc.transport,
+        });
         continue;
       }
       const perms = checkDescriptorPerms(file);
@@ -226,16 +230,29 @@ function resolveDiscoveryCandidate({ env = process.env, workspaceRoot = null, pr
         candidates.push({ id: desc.id, status: 'skipped', reason: perms.reason, contractVersion: effectiveVer, transport: desc.transport });
         continue;
       }
-      const stateCfg = getTransportCfg(desc, 'state');
-      const staticCfg = getTransportCfg(desc, 'static');
-      const execCfg = getTransportCfg(desc, 'exec');
-      if (desc.transport === 'state' && stateCfg?.registryFile && !fs.existsSync(expandTilde(stateCfg.registryFile, env))) {
-        candidates.push({ id: desc.id, status: 'skipped', reason: 'stale', contractVersion: effectiveVer, transport: 'state' });
+      if (requiredFeatures.length > 0 && Array.isArray(desc.features)) {
+        const missing = requiredFeatures.filter((f) => !desc.features.includes(f));
+        if (missing.length > 0) {
+          candidates.push({ id: desc.id, status: 'skipped', reason: 'missing-feature', detail: missing.join(', '), contractVersion: effectiveVer, transport: desc.transport });
+          continue;
+        }
+      }
+      if (optionalFeatureCheck && Array.isArray(desc.features) && !desc.features.includes(optionalFeatureCheck)) {
+        candidates.push({ id: desc.id, status: 'skipped', reason: 'missing-feature', detail: optionalFeatureCheck, contractVersion: effectiveVer, transport: desc.transport });
         continue;
       }
-      if (!stateCfg && !staticCfg && !execCfg) {
-        candidates.push({ id: desc.id, status: 'skipped', reason: 'unsupported-sync-transport', contractVersion: effectiveVer, transport: desc.transport });
-        continue;
+      if (requireSyncDiscoveryTransport) {
+        const stateCfg = getTransportCfg(desc, 'state');
+        const staticCfg = getTransportCfg(desc, 'static');
+        const execCfg = getTransportCfg(desc, 'exec');
+        if (desc.transport === 'state' && stateCfg?.registryFile && !fs.existsSync(expandTilde(stateCfg.registryFile, env))) {
+          candidates.push({ id: desc.id, status: 'skipped', reason: 'stale', contractVersion: effectiveVer, transport: 'state' });
+          continue;
+        }
+        if (!stateCfg && !staticCfg && !execCfg) {
+          candidates.push({ id: desc.id, status: 'skipped', reason: 'unsupported-sync-transport', contractVersion: effectiveVer, transport: desc.transport });
+          continue;
+        }
       }
       eligible.push({ kind: 'registry', id: desc.id, file, descriptor: desc, contractVersion: effectiveVer, parsedVer });
       candidates.push({ id: desc.id, status: 'eligible', contractVersion: effectiveVer, priority: Number(desc.priority ?? 100), transport: desc.transport });
@@ -247,6 +264,36 @@ function resolveDiscoveryCandidate({ env = process.env, workspaceRoot = null, pr
     if (p !== 0) return p;
     const v = cmpSemverLite(b.parsedVer, a.parsedVer);
     return v !== 0 ? v : a.id.localeCompare(b.id);
+  });
+
+  return { envVal, wsBind, userBind, disabledSet, activeRanges, eligible, candidates };
+}
+
+function resolveDiscoveryCandidate({ env = process.env, workspaceRoot = null, provider = null, contractRange = HARNESS_DISCOVERY_CONTRACT_RANGE } = {}) {
+  // Tier 1: Programmatic Constructor DI
+  if (provider && typeof provider === 'object') {
+    const ver = provider.contractVersion || '1.0.0';
+    return {
+      tier: 'injected',
+      directive: provider.id || 'injected-provider',
+      winner: { kind: 'injected', id: provider.id || 'injected-provider', contractVersion: ver, provider },
+      candidates: [{ id: provider.id || 'injected-provider', status: 'selected', tier: 'injected', contractVersion: ver, transport: 'injected' }],
+    };
+  }
+
+  // Tier 2: Environment override directive
+  const envRaw = env[BIND_ENV_VAR] ? String(env[BIND_ENV_VAR]).trim() : null;
+  if (envRaw === 'builtin' || envRaw === 'disabled') {
+    return { tier: 'env', directive: envRaw, winner: null, candidates: [{ id: envRaw, status: 'directive', tier: 'env' }] };
+  }
+
+  const { envVal, wsBind, userBind, eligible, candidates } = discoverContractCandidates({
+    contractId: HARNESS_DISCOVERY_CONTRACT,
+    env,
+    workspaceRoot,
+    contractRange,
+    bindEnvVar: BIND_ENV_VAR,
+    requireSyncDiscoveryTransport: true,
   });
 
   if (envVal) {
@@ -560,4 +607,707 @@ export function registerPolicyGuardProvider({ env = process.env, enabled = true 
   };
   writeJsonAtomic(file, descriptor);
   return { ok: true, file, descriptor };
+}
+
+function normalizeWirePolicyDecision(raw) {
+  if (typeof raw !== 'string') return null;
+  const s = raw.trim().toLowerCase();
+  if (s === 'deny' || s === 'forbidden') return 'deny';
+  if (s === 'ask' || s === 'prompt') return 'ask';
+  if (s === 'allow') return 'allow';
+  return null;
+}
+
+function buildPolicyWireRequest(op, params, contractVersion = POLICY_GUARD_CONTRACT_VERSION, env = process.env) {
+  return {
+    spi: SPI_VERSION,
+    id: `rb_${crypto.randomBytes(4).toString('hex')}`,
+    contract: POLICY_GUARD_CONTRACT,
+    contractVersion,
+    op,
+    params,
+    context: {
+      caller: `rulebook@${RULEBOOK_PKG.version}`,
+      workspace: params?.cwd || null,
+      spiHome: resolveSpiHome(env),
+    },
+  };
+}
+
+function invokePolicyExecCommand(command, args, { env, extraEnv = {}, timeoutMs = 2500, req, providerId }) {
+  if (!command) {
+    return {
+      ok: false,
+      provider: providerId,
+      transport: 'exec',
+      error: { code: 'UNAVAILABLE', message: `Provider "${providerId}" missing exec.command` },
+    };
+  }
+  const out = spawnSync(command, Array.isArray(args) ? args : [], {
+    env: { ...env, ...extraEnv, HARNESS_SPI_VERSION: SPI_VERSION },
+    input: `${JSON.stringify(req)}\n`,
+    encoding: 'utf8',
+    timeout: Math.max(100, Number(timeoutMs) || 2500),
+    shell: false,
+  });
+
+  if (out.error) {
+    const isTimeout = out.error.code === 'ETIMEDOUT' || out.signal === 'SIGTERM';
+    return {
+      ok: false,
+      provider: providerId,
+      transport: 'exec',
+      error: {
+        code: isTimeout ? 'TIMEOUT' : 'UNAVAILABLE',
+        message: out.error.message || `Exec failed for "${providerId}"`,
+      },
+    };
+  }
+  if (out.signal) {
+    return {
+      ok: false,
+      provider: providerId,
+      transport: 'exec',
+      error: {
+        code: out.signal === 'SIGTERM' ? 'TIMEOUT' : 'INTERNAL',
+        message: `Provider "${providerId}" terminated by signal ${out.signal}`,
+      },
+    };
+  }
+  if (out.status !== 0) {
+    const stderr = (out.stderr || '').trim();
+    return {
+      ok: false,
+      provider: providerId,
+      transport: 'exec',
+      error: {
+        code: 'INTERNAL',
+        message: stderr ? `Provider "${providerId}" exited ${out.status}: ${stderr}` : `Provider "${providerId}" exited with status ${out.status}`,
+      },
+    };
+  }
+
+  const rawOut = String(out.stdout || '').trim();
+  if (!rawOut) {
+    return {
+      ok: false,
+      provider: providerId,
+      transport: 'exec',
+      error: { code: 'SCHEMA_MISMATCH', message: `Provider "${providerId}" produced empty stdout` },
+    };
+  }
+
+  let parsed;
+  try {
+    const lines = rawOut.split('\n').map((l) => l.trim()).filter(Boolean);
+    parsed = JSON.parse(lines[lines.length - 1]);
+  } catch (err) {
+    return {
+      ok: false,
+      provider: providerId,
+      transport: 'exec',
+      error: { code: 'SCHEMA_MISMATCH', message: `Provider "${providerId}" emitted invalid JSON: ${err.message}` },
+    };
+  }
+
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    return {
+      ok: false,
+      provider: providerId,
+      transport: 'exec',
+      error: { code: 'SCHEMA_MISMATCH', message: `Provider "${providerId}" response must be a JSON object` },
+    };
+  }
+  if (parsed.ok !== true) {
+    return {
+      ok: false,
+      provider: providerId,
+      transport: 'exec',
+      error: parsed.error && typeof parsed.error === 'object'
+        ? parsed.error
+        : { code: 'INTERNAL', message: `Provider "${providerId}" returned ok: false` },
+    };
+  }
+
+  const result = parsed.result;
+  if (!result || typeof result !== 'object' || Array.isArray(result)) {
+    return {
+      ok: false,
+      provider: providerId,
+      transport: 'exec',
+      error: { code: 'SCHEMA_MISMATCH', message: `Provider "${providerId}" missing result object` },
+    };
+  }
+  const decision = normalizeWirePolicyDecision(result.decision);
+  if (!decision) {
+    return {
+      ok: false,
+      provider: providerId,
+      transport: 'exec',
+      error: { code: 'SCHEMA_MISMATCH', message: `Provider "${providerId}" returned invalid decision "${result.decision}"` },
+    };
+  }
+
+  return {
+    ok: true,
+    provider: providerId,
+    transport: 'exec',
+    result: {
+      decision,
+      reason: result.reason ? String(result.reason) : result.justification ? String(result.justification) : null,
+      ruleId: result.ruleId ? String(result.ruleId) : null,
+    },
+  };
+}
+
+// GoF Chain of Responsibility / Pipes-and-Filters stage contract for policy-guard@1.
+class PolicyGuardStage {
+  constructor({ id, contractVersion = POLICY_GUARD_CONTRACT_VERSION, transport, stage = 'policy', features = [] }) {
+    this.id = id;
+    this.contractVersion = contractVersion;
+    this.transport = transport;
+    this.stage = stage;
+    this.features = features;
+  }
+
+  evaluate(_op, _params, _ctx) {
+    throw new Error('PolicyGuardStage.evaluate() must be implemented by concrete stage');
+  }
+}
+
+class InjectedPolicyGuardStage extends PolicyGuardStage {
+  constructor(provider) {
+    super({
+      id: provider.id || 'injected-policy-guard',
+      contractVersion: provider.contractVersion || POLICY_GUARD_CONTRACT_VERSION,
+      transport: 'injected',
+      stage: provider.stage || 'policy',
+      features: Array.isArray(provider.features) ? provider.features : ['evaluate-command', 'evaluate-network'],
+    });
+    this.provider = provider;
+  }
+
+  evaluate(op, params) {
+    try {
+      const fn = this.provider.invoke || this.provider[op];
+      if (typeof fn !== 'function') {
+        return {
+          ok: false,
+          provider: this.id,
+          transport: 'injected',
+          error: { code: 'UNSUPPORTED_OP', message: `Injected provider "${this.id}" does not implement "${op}"` },
+        };
+      }
+      const raw = this.provider.invoke ? this.provider.invoke(op, params) : fn(params);
+      if (raw && typeof raw.then === 'function') {
+        return {
+          ok: false,
+          provider: this.id,
+          transport: 'injected',
+          error: { code: 'INTERNAL', message: `Injected provider "${this.id}" returned an async Promise in sync pipeline` },
+        };
+      }
+      const decision = normalizeWirePolicyDecision(raw?.decision);
+      if (!decision) {
+        return {
+          ok: false,
+          provider: this.id,
+          transport: 'injected',
+          error: { code: 'SCHEMA_MISMATCH', message: `Injected provider "${this.id}" returned invalid decision "${raw?.decision}"` },
+        };
+      }
+      return {
+        ok: true,
+        provider: this.id,
+        transport: 'injected',
+        result: {
+          decision,
+          reason: raw?.reason ? String(raw.reason) : raw?.justification ? String(raw.justification) : null,
+          ruleId: raw?.ruleId ? String(raw.ruleId) : null,
+        },
+      };
+    } catch (err) {
+      return {
+        ok: false,
+        provider: this.id,
+        transport: 'injected',
+        error: { code: 'INTERNAL', message: err?.message || String(err) },
+      };
+    }
+  }
+}
+
+class ExecPolicyGuardStage extends PolicyGuardStage {
+  constructor(candidate) {
+    const desc = candidate.descriptor;
+    super({
+      id: candidate.id,
+      contractVersion: candidate.contractVersion || POLICY_GUARD_CONTRACT_VERSION,
+      transport: 'exec',
+      stage: desc.stage || 'policy',
+      features: Array.isArray(desc.features) ? desc.features : [],
+    });
+    this.execCfg = getTransportCfg(desc, 'exec');
+  }
+
+  evaluate(op, params, { env }) {
+    const req = buildPolicyWireRequest(op, params, this.contractVersion, env);
+    return invokePolicyExecCommand(this.execCfg?.command, this.execCfg?.args, {
+      env,
+      extraEnv: this.execCfg?.env || {},
+      timeoutMs: this.execCfg?.timeoutMs ?? 2500,
+      req,
+      providerId: this.id,
+    });
+  }
+}
+
+class UnsupportedTransportPolicyGuardStage extends PolicyGuardStage {
+  constructor(candidate) {
+    super({
+      id: candidate.id,
+      contractVersion: candidate.contractVersion || POLICY_GUARD_CONTRACT_VERSION,
+      transport: candidate.descriptor?.transport || 'unknown',
+      stage: candidate.descriptor?.stage || 'policy',
+      features: Array.isArray(candidate.descriptor?.features) ? candidate.descriptor.features : [],
+    });
+  }
+
+  evaluate() {
+    return {
+      ok: false,
+      provider: this.id,
+      transport: this.transport,
+      error: {
+        code: 'UNAVAILABLE',
+        message: `Provider "${this.id}" uses transport "${this.transport}" without an exec fallback`,
+      },
+    };
+  }
+}
+
+class BuiltinPolicyGuardStage extends PolicyGuardStage {
+  constructor(localEvaluator = null) {
+    super({
+      id: BUILTIN_POLICY_GUARD_ID,
+      contractVersion: POLICY_GUARD_CONTRACT_VERSION,
+      transport: localEvaluator ? 'builtin' : 'exec',
+      stage: 'policy',
+      features: ['evaluate-command', 'evaluate-network', 'compound-shell'],
+    });
+    this.localEvaluator = localEvaluator;
+  }
+
+  evaluate(op, params, { env }) {
+    if (typeof this.localEvaluator === 'function') {
+      try {
+        const raw = this.localEvaluator(op, params);
+        const decision = normalizeWirePolicyDecision(raw?.decision === 'default' ? 'allow' : raw?.decision);
+        if (!decision) {
+          return {
+            ok: false,
+            provider: this.id,
+            transport: 'builtin',
+            error: { code: 'SCHEMA_MISMATCH', message: `Local evaluator returned invalid decision "${raw?.decision}"` },
+          };
+        }
+        return {
+          ok: true,
+          provider: this.id,
+          transport: 'builtin',
+          result: {
+            decision,
+            reason: raw?.reason ? String(raw.reason) : null,
+            ruleId: raw?.ruleId ? String(raw.ruleId) : null,
+          },
+        };
+      } catch (err) {
+        return {
+          ok: false,
+          provider: this.id,
+          transport: 'builtin',
+          error: { code: 'INTERNAL', message: err?.message || String(err) },
+        };
+      }
+    }
+
+    const guardScript = path.join(RULEBOOK_PLUGIN_ROOT, 'scripts', 'spi-policy-guard.mjs');
+    const req = buildPolicyWireRequest(op, params, this.contractVersion, env);
+    return invokePolicyExecCommand(process.execPath, [guardScript], {
+      env,
+      timeoutMs: 2500,
+      req,
+      providerId: this.id,
+    });
+  }
+}
+
+// GoF Strategy: fail-fast-deny pipeline reducer with fail-closed semantics on stage errors.
+class FailFastDenyPipelineStrategy {
+  constructor({ failMode = 'fail-closed' } = {}) {
+    this.failMode = failMode;
+  }
+
+  execute({ stages, op, params, tier, directive, env }) {
+    const stageResults = [];
+    let finalDecision = 'allow';
+    let winningStage = null;
+
+    for (const stage of stages) {
+      const res = stage.evaluate(op, params, { env });
+      if (!res.ok) {
+        const decision = this.failMode === 'fail-closed' ? 'deny' : 'allow';
+        const reason = `Stage "${stage.id}" failed (${this.failMode}): ${res.error?.message || 'unknown error'}`;
+        stageResults.push({
+          provider: stage.id,
+          ok: false,
+          transport: res.transport || stage.transport,
+          error: res.error,
+          decision,
+          reason,
+        });
+        if (decision === 'deny') {
+          return {
+            ok: true,
+            contract: POLICY_GUARD_CONTRACT,
+            tier,
+            directive,
+            shortCircuited: true,
+            failClosed: true,
+            stages: stageResults,
+            verdict: {
+              decision: 'deny',
+              reason,
+              ruleId: null,
+              provider: stage.id,
+              failClosed: true,
+            },
+          };
+        }
+        continue;
+      }
+
+      const dec = res.result.decision;
+      const st = {
+        provider: stage.id,
+        ok: true,
+        transport: res.transport || stage.transport,
+        decision: dec,
+        result: res.result,
+      };
+      stageResults.push(st);
+
+      if (DECISION_RANK[dec] > DECISION_RANK[finalDecision]) {
+        finalDecision = dec;
+        winningStage = st;
+      }
+
+      if (dec === 'deny') {
+        return {
+          ok: true,
+          contract: POLICY_GUARD_CONTRACT,
+          tier,
+          directive,
+          shortCircuited: true,
+          failClosed: false,
+          stages: stageResults,
+          verdict: {
+            decision: 'deny',
+            reason: res.result.reason || `Denied by ${stage.id}`,
+            ruleId: res.result.ruleId || null,
+            provider: stage.id,
+            failClosed: false,
+          },
+        };
+      }
+    }
+
+    return {
+      ok: true,
+      contract: POLICY_GUARD_CONTRACT,
+      tier,
+      directive,
+      shortCircuited: false,
+      failClosed: false,
+      stages: stageResults,
+      verdict: {
+        decision: finalDecision,
+        reason: winningStage?.result?.reason || null,
+        ruleId: winningStage?.result?.ruleId || null,
+        provider: winningStage?.provider || null,
+        failClosed: false,
+      },
+    };
+  }
+}
+
+function createStageFromCandidate(candidate) {
+  if (candidate.kind === 'builtin') return candidate.stage;
+  const desc = candidate.descriptor;
+  if (desc.transport === 'exec' || (desc.transport === 'hybrid' && getTransportCfg(desc, 'exec'))) {
+    return new ExecPolicyGuardStage(candidate);
+  }
+  return new UnsupportedTransportPolicyGuardStage(candidate);
+}
+
+function resolvePolicyGuardPipeline({
+  op = 'evaluate-command',
+  env = process.env,
+  workspaceRoot = null,
+  providers = null,
+  contractRange = POLICY_GUARD_CONTRACT_RANGE,
+  includeLocalFallback = true,
+  localEvaluator = null,
+} = {}) {
+  // Tier 1: Programmatic Constructor DI
+  if (providers !== null && providers !== undefined) {
+    const list = (Array.isArray(providers) ? providers : [providers]).filter(Boolean);
+    const stages = [];
+    const candidates = [];
+    for (let i = 0; i < list.length; i += 1) {
+      const p = list[i];
+      const ver = p.contractVersion || POLICY_GUARD_CONTRACT_VERSION;
+      const id = p.id || `injected-guard-${i}`;
+      if (!satisfiesRangeLite(ver, contractRange)) {
+        candidates.push({ id, status: 'skipped', tier: 'injected', reason: 'version-mismatch', contractVersion: ver, transport: 'injected' });
+        continue;
+      }
+      if (op === 'evaluate-network' && Array.isArray(p.features) && !p.features.includes('evaluate-network')) {
+        candidates.push({ id, status: 'skipped', tier: 'injected', reason: 'missing-feature', detail: 'evaluate-network', contractVersion: ver, transport: 'injected' });
+        continue;
+      }
+      stages.push(new InjectedPolicyGuardStage(p));
+      candidates.push({ id, status: 'selected', tier: 'injected', contractVersion: ver, transport: 'injected' });
+    }
+    return {
+      tier: 'injected',
+      directive: stages.map((s) => s.id).join(',') || 'none',
+      disabled: false,
+      stages,
+      candidates,
+    };
+  }
+
+  // Tier 2: Environment override directive
+  const envRaw = env[POLICY_GUARD_BIND_ENV_VAR] ? String(env[POLICY_GUARD_BIND_ENV_VAR]).trim() : null;
+  if (envRaw === 'disabled') {
+    return {
+      tier: 'env',
+      directive: 'disabled',
+      disabled: true,
+      stages: [],
+      candidates: [{ id: 'disabled', status: 'directive', tier: 'env' }],
+    };
+  }
+  if (envRaw === 'builtin') {
+    const builtinStage = new BuiltinPolicyGuardStage(localEvaluator);
+    return {
+      tier: 'env',
+      directive: 'builtin',
+      disabled: false,
+      stages: includeLocalFallback === false ? [] : [builtinStage],
+      candidates: [{ id: BUILTIN_POLICY_GUARD_ID, status: 'selected', tier: 'env', transport: builtinStage.transport }],
+    };
+  }
+
+  const { envVal, wsBind, userBind, disabledSet, eligible, candidates } = discoverContractCandidates({
+    contractId: POLICY_GUARD_CONTRACT,
+    env,
+    workspaceRoot,
+    contractRange,
+    requiredFeatures: op === 'evaluate-command' ? ['evaluate-command'] : [],
+    optionalFeatureCheck: op === 'evaluate-network' ? 'evaluate-network' : null,
+    bindEnvVar: POLICY_GUARD_BIND_ENV_VAR,
+  });
+
+  if (wsBind?.provider === 'disabled' || userBind?.provider === 'disabled') {
+    const tier = wsBind?.provider === 'disabled' ? 'workspace' : 'user-binding';
+    return {
+      tier,
+      directive: 'disabled',
+      disabled: true,
+      stages: [],
+      candidates,
+    };
+  }
+
+  if (wsBind?.provider === 'builtin' || userBind?.provider === 'builtin') {
+    const tier = wsBind?.provider === 'builtin' ? 'workspace' : 'user-binding';
+    const builtinStage = new BuiltinPolicyGuardStage(localEvaluator);
+    return {
+      tier,
+      directive: 'builtin',
+      disabled: false,
+      stages: includeLocalFallback === false ? [] : [builtinStage],
+      candidates,
+    };
+  }
+
+  const explicitOrder = envVal
+    ? envVal.split(',').map((s) => s.trim()).filter(Boolean)
+    : Array.isArray(wsBind?.order) && wsBind.order.length > 0
+      ? wsBind.order
+      : Array.isArray(userBind?.order) && userBind.order.length > 0
+        ? userBind.order
+        : null;
+
+  const pool = [...eligible];
+  const builtinOnDiskOrDisabled =
+    disabledSet.has(BUILTIN_POLICY_GUARD_ID) ||
+    candidates.some((c) => c.id === BUILTIN_POLICY_GUARD_ID);
+
+  if (includeLocalFallback !== false && !builtinOnDiskOrDisabled) {
+    pool.push({
+      kind: 'builtin',
+      id: BUILTIN_POLICY_GUARD_ID,
+      contractVersion: POLICY_GUARD_CONTRACT_VERSION,
+      stage: new BuiltinPolicyGuardStage(localEvaluator),
+    });
+  }
+
+  let ordered = pool;
+  let tier = eligible.length > 0 ? 'auto-priority' : 'fallback';
+  if (explicitOrder) {
+    tier = envVal ? 'env' : wsBind?.order?.length ? 'workspace' : 'user-binding';
+    const byId = new Map(pool.map((e) => [e.id, e]));
+    const pinned = explicitOrder.map((id) => byId.get(id)).filter(Boolean);
+    const pinnedIds = new Set(pinned.map((e) => e.id));
+    const rest = pool.filter((e) => !pinnedIds.has(e.id));
+    ordered = [...pinned, ...rest];
+  }
+
+  const stages = ordered.map(createStageFromCandidate);
+  return {
+    tier: stages.length > 0 ? (eligible.length > 0 || explicitOrder ? tier : 'fallback') : 'fallback',
+    directive: stages.map((s) => s.id).join(',') || 'none',
+    disabled: false,
+    stages,
+    candidates,
+  };
+}
+
+export function evaluatePolicyGuardPipeline({
+  op = 'evaluate-command',
+  params = {},
+  env = process.env,
+  workspaceRoot = null,
+  providers = null,
+  contractRange = POLICY_GUARD_CONTRACT_RANGE,
+  failMode = 'fail-closed',
+  includeLocalFallback = true,
+  localEvaluator = null,
+} = {}) {
+  if (op !== 'evaluate-command' && op !== 'evaluate-network') {
+    return {
+      ok: true,
+      contract: POLICY_GUARD_CONTRACT,
+      tier: 'validation',
+      directive: 'invalid-op',
+      shortCircuited: true,
+      failClosed: true,
+      stages: [],
+      verdict: {
+        decision: 'deny',
+        reason: `Unsupported policy-guard@1 pipeline operation "${op}"`,
+        ruleId: null,
+        provider: null,
+        failClosed: true,
+      },
+    };
+  }
+
+  const plan = resolvePolicyGuardPipeline({
+    op,
+    env,
+    workspaceRoot,
+    providers,
+    contractRange,
+    includeLocalFallback,
+    localEvaluator,
+  });
+
+  if (plan.disabled) {
+    return {
+      ok: true,
+      contract: POLICY_GUARD_CONTRACT,
+      tier: plan.tier,
+      directive: plan.directive,
+      disabled: true,
+      shortCircuited: false,
+      failClosed: false,
+      stages: [],
+      verdict: {
+        decision: 'allow',
+        reason: null,
+        ruleId: null,
+        provider: null,
+        failClosed: false,
+      },
+    };
+  }
+
+  if (plan.stages.length === 0) {
+    const decision = failMode === 'fail-closed' ? 'deny' : 'allow';
+    return {
+      ok: true,
+      contract: POLICY_GUARD_CONTRACT,
+      tier: plan.tier,
+      directive: plan.directive,
+      shortCircuited: false,
+      failClosed: failMode === 'fail-closed',
+      stages: [],
+      verdict: {
+        decision,
+        reason: failMode === 'fail-closed' ? 'No policy-guard@1 stages available (fail-closed)' : null,
+        ruleId: null,
+        provider: null,
+        failClosed: failMode === 'fail-closed',
+      },
+    };
+  }
+
+  const strategy = new FailFastDenyPipelineStrategy({ failMode });
+  return strategy.execute({
+    stages: plan.stages,
+    op,
+    params,
+    tier: plan.tier,
+    directive: plan.directive,
+    env,
+  });
+}
+
+export function explainPolicyGuardPipeline({
+  op = 'evaluate-command',
+  env = process.env,
+  workspaceRoot = null,
+  providers = null,
+  contractRange = POLICY_GUARD_CONTRACT_RANGE,
+  includeLocalFallback = true,
+} = {}) {
+  const plan = resolvePolicyGuardPipeline({
+    op,
+    env,
+    workspaceRoot,
+    providers,
+    contractRange,
+    includeLocalFallback,
+  });
+  return {
+    ok: true,
+    contract: POLICY_GUARD_CONTRACT,
+    contractRange,
+    spiHome: resolveSpiHome(env),
+    winningTier: plan.tier,
+    directive: plan.directive,
+    disabled: plan.disabled,
+    stages: plan.stages.map((s) => ({
+      id: s.id,
+      contractVersion: s.contractVersion,
+      transport: s.transport,
+      stage: s.stage,
+      features: s.features,
+    })),
+    candidates: plan.candidates,
+  };
 }
