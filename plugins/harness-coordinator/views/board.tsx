@@ -368,7 +368,7 @@ function bodyLines(model: BoardShape, columns: number): BodyLine[] {
     return [
       ...dim(
         !bus.isAvailable
-          ? 'agent-bus is not installed, so sessions cannot send each other briefs.'
+          ? 'No agent-messaging@1 provider is available, so sessions cannot send each other briefs.'
           : bus.busId
             ? `On the bus as ${bus.busId}.`
             : 'Not on the bus: it does not run this plugin, or runs an older version.',
@@ -530,7 +530,7 @@ const MAX_SCREEN_ROWS = 200
 /** The note under the message box and the brief box. */
 const COMPOSER_NOTE =
   'It arrives as a message from this session, not as your typing, so it cannot answer a question the session is asking. Esc closes this.'
-const BRIEF_NOTE = 'A brief goes over agent-bus to the session, which is woken to read it. Its first line is the subject. Esc closes this.'
+const BRIEF_NOTE = 'A brief goes via the active agent-messaging@1 provider to the session, which is woken to read it. Its first line is the subject. Esc closes this.'
 /** spawn part: the note under the box that starts a session. */
 const START_NOTE = 'What the new session should do. It starts in the default permission mode. Esc closes this.'
 const UNANSWERED = 'Asked to watch it from inside. No answer yet.'
@@ -1222,7 +1222,7 @@ function drawBoard(ui: ElementTable, model: BoardModel, on: BoardHandlers, scree
         />
       ) : (
         <Text color={AMBER} wrap="truncate-end">
-          {clipText(model.bus.whyNot ?? 'agent-bus is not installed.', width)}
+          {clipText(model.bus.whyNot ?? 'No agent-messaging@1 provider is available.', width)}
         </Text>
       )}
       {layout.box > 1 && (

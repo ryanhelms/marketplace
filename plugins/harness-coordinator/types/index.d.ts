@@ -147,7 +147,7 @@ export type SentBrief = {
   to: string
   marker: string
   subject: string
-  // bus part: the target's bus name, the message's id as agent-bus printed it, and when the
+  // bus part: the target's bus name, the message's id as the messaging provider returned it, and when the
   // target acknowledged the brief. Absent on a brief an older version sent.
   toBus?: string
   id?: string
@@ -265,7 +265,7 @@ declare module 'claude-code' {
       asked: HeldRequest | null
       /** hands part. In a watched session: the board that watches it, while one does. */
       watchedBy: WatchedBy
-      /** The bus as this session sees it: whether agent-bus is installed, each session's bus name, and the ids already announced. */
+      /** The bus as this session sees it: whether an agent-messaging@1 provider is available, each session's bus name, and the ids already announced. */
       bus: { isAvailable: boolean; ids: Record<string, string>; announced: string[]; sent: (SentBrief & { toKey: string })[] }
       offer: Offer
       /** Scope ids the person answered "not now" for, in this session. */

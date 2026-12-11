@@ -31,7 +31,7 @@
     {
       "name": "harness-coordinator",
       "source": "./plugins/harness-coordinator",
-      "description": "A live board of the agent sessions on this machine (Claude, Codex, Aider and others): who needs you, scopes and their coordinators, each session's terminal mirrored live, which you can type into, and briefs between sessions over agent-bus. It notifies you when a session needs you."
+      "description": "A live board of the agent sessions on this machine (Claude, Codex, Aider and others): who needs you, scopes and their coordinators, each session's terminal mirrored live, which you can type into, and briefs between sessions over agent-messaging@1 SPI. It notifies you when a session needs you."
     },
     {
       "name": "rulebook",

@@ -30,8 +30,8 @@ import type { Policy } from './model'
 //                 the scope from a session's name: its group named `scope`, or its first group
 //   board:        { typeOnOpen: true, header: true }  opening a session on the board types into it
 //                 at once; show the header
-//   bus:          { enabled: true, command: ["node", "/path/to/agent-bus"], pollSeconds: 15 }
-//                 agent-to-agent messages over the agent-bus plugin; `command` is found when absent
+//   bus:          { enabled: true, pollSeconds: 15 }
+//                 agent-to-agent messages over agent-messaging@1 SPI (`command` is deprecated/ignored)
 //   coordination: { mode, minSessions, candidates: [regex], spawn }  see Policy in model.ts
 // The repo file may also say, about the sessions under its folder:
 //   scope:        the name of the scope they belong to

@@ -8,9 +8,11 @@ import {
   TMUX_FORMAT,
   classifyTail,
   findProcessAgents,
+  harnessesFromDiscovery,
   paneOf,
   parseClaudeAgents,
   parsePs,
+  parseSpiSessions,
   parseTmuxPanes,
   stateOfOwn,
   type AgentSession,
@@ -54,6 +56,7 @@ import { cleanDecline, cleanPresence, cleanSpawned, cleanStatus, isJsonList, par
 import { statusLine } from '../lib/views'
 import { offerDispatch } from './bus'
 import { autoStart } from './spawn'
+import { hasCachedNoSpiProvider, invokeSpi } from './spi'
 import { BUS_FIRST, LEASES_TAG, PANE, SNAPSHOT_TAG, readText, run, type On, type ScanRounds, type State } from './state'
 
 // Scanning: the settings, one round (`tick`), who scans (the scan lock), the
@@ -174,20 +177,46 @@ export async function processList($: EngineInterface, state: State, now?: number
   return result
 }
 
+async function scanPrimarySessions($: EngineInterface, state: State, now: number) {
+  if (!hasCachedNoSpiProvider(state, 'agent-invocation@0.1', now)) {
+    const invocationRes = await invokeSpi(
+      $,
+      state,
+      'agent-invocation@0.1',
+      'list-sessions',
+      { limit: 200 },
+      { requiredFeatures: ['list-sessions'], contractRange: '^0.1.0', now },
+    ).catch(() => undefined)
+    const spiSessions = invocationRes?.ok && Array.isArray(invocationRes.result?.sessions) ? parseSpiSessions(invocationRes.result.sessions) : undefined
+    if (spiSessions !== undefined) return { spiSessions, agents: undefined }
+  }
+  // Fail-open fallback to `claude agents --json` when no `agent-invocation@0.1` provider answered.
+  return { spiSessions: undefined, agents: await run($, ['claude', 'agents', '--json']) }
+}
+
 export async function scan($: EngineInterface, state: State, now: number): Promise<{ found: Found[]; failed: ScanFailures }> {
-  const [agents, tmux, ps] = await Promise.all([
-    run($, ['claude', 'agents', '--json']),
-    run($, ['tmux', 'list-panes', '-a', '-F', TMUX_FORMAT]),
-    processList($, state, now),
-  ])
+  const scopeRoot = state.cwd || null
+  const primary = scanPrimarySessions($, state, now)
+  const tmuxRun = run($, ['tmux', 'list-panes', '-a', '-F', TMUX_FORMAT])
+  const psRun = processList($, state, now)
+  const [discoveryRes, { spiSessions, agents }, tmux, ps] = hasCachedNoSpiProvider(state, 'harness-discovery@1', now)
+    ? [undefined, ...(await Promise.all([primary, tmuxRun, psRun]))]
+    : await Promise.all([
+        invokeSpi($, state, 'harness-discovery@1', 'detect', { scope: 'project', repoRoot: scopeRoot }, { requiredFeatures: ['detect'], contractRange: '^1.0.0', now }).catch(() => undefined),
+        primary,
+        tmuxRun,
+        psRun,
+      ])
+  const discoveredHarnesses = discoveryRes?.ok ? harnessesFromDiscovery(discoveryRes.result) : []
+
   const panes = tmux && tmux.exitCode === 0 ? parseTmuxPanes(tmux.stdout) : []
   const rows = ps && ps.exitCode === 0 ? parsePs(ps.stdout) : []
   const byPid = new Map(rows.map(row => [row.pid, row]))
 
-  const sessions: AgentSession[] = [
-    ...(agents && agents.exitCode === 0 ? parseClaudeAgents(agents.stdout) : []),
-    ...findProcessAgents(rows, state.settings),
-  ]
+  const primarySessions = spiSessions ?? (agents && agents.exitCode === 0 ? parseClaudeAgents(agents.stdout) : [])
+  const seenKeys = new Set(primarySessions.map(item => item.key))
+  const processSessions = findProcessAgents(rows, state.settings, discoveredHarnesses).filter(item => !seenKeys.has(item.key))
+  const sessions: AgentSession[] = [...primarySessions, ...processSessions]
   const out: Found[] = []
   let reads = 0
   for (const session of sessions) {
@@ -215,7 +244,7 @@ export async function scan($: EngineInterface, state: State, now: number): Promi
   }
   // A command that failed says nothing about who runs: its sessions are carried over, not dropped.
   const failed: ScanFailures = {
-    claude: !agents || agents.exitCode !== 0 || !isJsonList(agents.stdout),
+    claude: spiSessions === undefined && (!agents || agents.exitCode !== 0 || !isJsonList(agents.stdout)),
     processes: !ps || ps.exitCode !== 0 || rows.length === 0,
     // "no server running" is an answer (no panes), not a failure.
     tmux: !tmux || (tmux.exitCode !== 0 && !/no server running|no sessions|error connecting/i.test(`${tmux.stderr ?? ''}${tmux.stdout}`)),
@@ -228,9 +257,10 @@ export async function scan($: EngineInterface, state: State, now: number): Promi
 /** The scan lock as it is on file: its parsed text, and the version a write must be conditional on. */
 async function readLock($: EngineInterface, dir: string): Promise<{ lock: unknown; version: number | undefined }> {
   const path = lockPath(dir)
-  const version = (await $.fs.stat(path).catch(() => undefined))?.version
+  const [stat, raw] = await Promise.all([$.fs.stat(path).catch(() => undefined), readText($, path)])
+  const version = stat?.version
   // `undefined` means "no file" to lib/lock.ts; a file that holds no JSON is still a file.
-  return version === undefined ? { lock: undefined, version } : { lock: parseJson(await readText($, path)) ?? null, version }
+  return version === undefined ? { lock: undefined, version } : { lock: parseJson(raw) ?? null, version }
 }
 
 /**
@@ -242,30 +272,30 @@ async function readLock($: EngineInterface, dir: string): Promise<{ lock: unknow
  * date) scans whoever holds the lock. It takes the lock when it is free, lapsed
  * or this session's own, and leaves it alone while another session holds it.
  */
-async function takeTurn($: EngineInterface, state: State, now: number, force: boolean): Promise<{ scans: boolean; holds: boolean }> {
+async function takeTurn($: EngineInterface, state: State, now: number, force: boolean): Promise<{ scans: boolean; holds: boolean; lock?: unknown }> {
   // No state folder: nothing is shared, so this session scans for itself.
   if (!state.dir) return { scans: true, holds: true }
   if (!state.selfKey) return { scans: force, holds: false }
   const { lock, version } = await readLock($, state.dir)
   const input = { lock, selfKey: state.selfKey, now, intervalMs: state.settings.intervalSeconds * 1000, jitter: roundsOf(state).jitter }
   const decision = decideScan(input)
-  if (decision.kind === 'read') return { scans: force, holds: false }
-  if (decision.kind === 'wait' && !force) return { scans: false, holds: false }
+  if (decision.kind === 'read') return { scans: force, holds: false, lock }
+  if (decision.kind === 'wait' && !force) return { scans: false, holds: false, lock }
   // A forced scan before this session's turn: the record a scan at this moment would write.
   const record = decision.kind === 'scan' ? decision.write : { by: state.selfKey, at: now, until: now + Math.floor(input.intervalMs * 1.5) }
   const written = await $.fs
     .write(lockPath(state.dir), JSON.stringify(record), { ifVersion: version ?? 0 })
     .catch(() => undefined)
   const holds = written?.isSet === true
-  return { scans: holds || force, holds }
+  return { scans: holds || force, holds, lock: holds ? record : undefined }
 }
 
 /** How long until this session's next round, in ms. */
-async function untilNext($: EngineInterface, state: State, now: number): Promise<number> {
+async function untilNext($: EngineInterface, state: State, now: number, knownLock?: unknown): Promise<number> {
   const interval = state.settings.intervalSeconds * 1000
   if (!state.dir || !state.selfKey) return interval
   const rounds = roundsOf(state)
-  const { lock } = await readLock($, state.dir)
+  const lock = knownLock !== undefined ? knownLock : (await readLock($, state.dir)).lock
   let delay = nextDelay({ lock, selfKey: state.selfKey, now, intervalMs: interval, jitter: rounds.jitter })
   // A scan is due and this session did not get it (its write lost, or failed): not at once again.
   if (delay === 0) delay = Math.floor((interval / 8) * (1 + rounds.jitter))
@@ -287,18 +317,32 @@ async function listFiles($: EngineInterface, dir: string) {
 /** Every lease, presence and "not now" file, read once. `files` lists them all, readable or not, for `prunable`. */
 async function readShared($: EngineInterface, dir: string): Promise<Shared> {
   const out: Shared = { leases: [], presence: [], declines: [], files: [], leaseAt: new Map() }
-  for (const entry of await listFiles($, registryDir(dir))) {
+  const [leaseEntries, presenceEntries, spawnEntries, declineEntries] = await Promise.all([
+    listFiles($, registryDir(dir)),
+    listFiles($, presenceDir(dir)),
+    listFiles($, spawnDir(dir)),
+    listFiles($, declineDir(dir)),
+  ])
+  const [leaseTexts, presenceTexts, spawnTexts, declineTexts] = await Promise.all([
+    Promise.all(leaseEntries.map(entry => readText($, `${registryDir(dir)}/${entry.name}`))),
+    Promise.all(presenceEntries.map(entry => readText($, `${presenceDir(dir)}/${entry.name}`))),
+    Promise.all(spawnEntries.map(entry => readText($, `${spawnDir(dir)}/${entry.name}`))),
+    Promise.all(declineEntries.map(entry => readText($, `${declineDir(dir)}/${entry.name}`))),
+  ])
+  for (let i = 0; i < leaseEntries.length; i++) {
+    const entry = leaseEntries[i]!
     const path = `${registryDir(dir)}/${entry.name}`
-    const lease = parseLease(await readText($, path))
+    const lease = parseLease(leaseTexts[i])
     if (lease) {
       out.leases.push(lease)
       out.leaseAt.set(path, lease)
     }
     out.files.push({ path, kind: 'lease', key: lease?.key, at: Math.max(lease?.heartbeat ?? 0, entry.mtimeMs ?? 0) })
   }
-  for (const entry of await listFiles($, presenceDir(dir))) {
+  for (let i = 0; i < presenceEntries.length; i++) {
+    const entry = presenceEntries[i]!
     const path = `${presenceDir(dir)}/${entry.name}`
-    const found = cleanPresence(parseJson(await readText($, path)))
+    const found = cleanPresence(parseJson(presenceTexts[i]))
     // A file is believed only under the name its own key is written to.
     const presence = found && presenceMatchesFile({ ...found, hands: found.hands === true }, entry.name) ? found : undefined
     if (presence) out.presence.push(presence)
@@ -306,13 +350,14 @@ async function readShared($: EngineInterface, dir: string): Promise<Shared> {
   }
   // spawn part: the coordinators the plugin started. Never removed here: a person removes a failed one.
   out.spawns = []
-  for (const entry of await listFiles($, spawnDir(dir))) {
-    const spawned = cleanSpawned(parseJson(await readText($, `${spawnDir(dir)}/${entry.name}`)))
+  for (let i = 0; i < spawnEntries.length; i++) {
+    const spawned = cleanSpawned(parseJson(spawnTexts[i]))
     if (spawned) out.spawns.push(spawned)
   }
-  for (const entry of await listFiles($, declineDir(dir))) {
+  for (let i = 0; i < declineEntries.length; i++) {
+    const entry = declineEntries[i]!
     const path = `${declineDir(dir)}/${entry.name}`
-    const decline = cleanDecline(parseJson(await readText($, path)))
+    const decline = cleanDecline(parseJson(declineTexts[i]))
     if (decline) out.declines.push(decline)
     out.files.push({ path, kind: 'decline', key: decline?.key, at: entry.mtimeMs ?? 0, until: decline?.until })
   }
@@ -397,13 +442,16 @@ async function ownDeclines($: EngineInterface, state: State, now: number): Promi
   const rounds = roundsOf(state)
   const selfKey = state.selfKey
   if (!selfKey) return []
-  const said = await read($, declinedAtom)
-  for (const scope of said) {
-    if (rounds.declines.some(item => item.scope === scope)) continue
-    const decline: Decline = { scope, key: selfKey, until: now + DECLINE_MS }
-    rounds.declines.push(decline)
-    // Shared, so that the offer reaches the next best session; the scanning session folds it in.
-    if (state.dir) await $.fs.write(declinePath(state.dir, scope, selfKey), JSON.stringify(decline)).catch(() => undefined)
+  if (!rounds.declinedSynced) {
+    const said = await read($, declinedAtom)
+    rounds.declinedSynced = true
+    for (const scope of said) {
+      if (rounds.declines.some(item => item.scope === scope)) continue
+      const decline: Decline = { scope, key: selfKey, until: now + DECLINE_MS }
+      rounds.declines.push(decline)
+      // Shared, so that the offer reaches the next best session; the scanning session folds it in.
+      if (state.dir) await $.fs.write(declinePath(state.dir, scope, selfKey), JSON.stringify(decline)).catch(() => undefined)
+    }
   }
   const live = rounds.declines.filter(item => item.until > now)
   if (live.length !== rounds.declines.length) {
@@ -465,7 +513,12 @@ async function settleRole($: EngineInterface, state: State, snapshot: Snapshot, 
     offer = { scopeId: decision.scope.id, scopeName: decision.scope.name }
   }
   // board part: no write that changes nothing, so the band is not drawn again for it.
-  if (JSON.stringify(await read($, offerAtom)) !== JSON.stringify(offer)) await update($, offerAtom, () => offer)
+  const rounds = roundsOf(state)
+  const offerText = JSON.stringify(offer)
+  if (offerText !== rounds.offerText) {
+    rounds.offerText = offerText
+    if (JSON.stringify(await read($, offerAtom)) !== offerText) await update($, offerAtom, () => offer)
+  }
   noteLostRole($, state, snapshot, leases)
   return leases
 }
@@ -509,23 +562,32 @@ function ownPresence(state: State, snapshot: Snapshot, others: readonly Presence
   return mine
 }
 
+export type TickOutcome = { readonly didScan: boolean; readonly lock?: unknown }
+
 /**
  * One round. The session that holds the scan lock scans, reads the shared
  * files, and writes the snapshot; every other session reads that snapshot.
  * `force` scans whoever holds the lock.
  */
-export async function tick($: EngineInterface, state: State, force = false) {
-  if (state.isBusy) return
+export async function tick($: EngineInterface, state: State, force = false, nowArg?: number): Promise<TickOutcome> {
+  if (state.isBusy) return { didScan: false }
   state.isBusy = true
+  let didScan = false
+  let lock: unknown
   try {
-    const now = await $.clock.now()
+    const now = nowArg ?? (await $.clock.now())
     const rounds = roundsOf(state)
     const path = state.dir ? snapshotPath(state.dir) : undefined
     const interval = state.settings.intervalSeconds
-    const onFile = path ? parseSnapshot(await readText($, path)) : undefined
-    const turn = await takeTurn($, state, now, force)
+    const [rawSnapshot, turn] = await Promise.all([
+      path ? readText($, path) : Promise.resolve(undefined),
+      takeTurn($, state, now, force),
+    ])
+    const onFile = parseSnapshot(rawSnapshot)
+    lock = turn.lock
     let snapshot = turn.scans ? undefined : usableSnapshot(onFile, state.seen, now, interval)
     if (!snapshot) {
+      didScan = true
       // No turn and nothing to go by (this session has just started, or the writer has stopped):
       // it scans for itself and writes nothing. With a turn, it scans for all.
       const writes = turn.scans && path !== undefined
@@ -533,11 +595,12 @@ export async function tick($: EngineInterface, state: State, force = false) {
       // Its own too when an older version wrote the file: that one carries no notice events.
       const previous = state.seen && (!onFile || state.seen.at > onFile.at || !isCurrent(onFile)) ? state.seen : onFile
       const scanned = await scan($, state, now)
-      const own = state.dir ? await readStatuses($, state.dir) : { statuses: new Map<string, OwnStatus>(), files: [] }
+      const [own, shared]: [{ statuses: Map<string, OwnStatus>; files: StateFile[] }, Shared] = state.dir
+        ? await Promise.all([readStatuses($, state.dir), readShared($, state.dir)])
+        : [{ statuses: new Map<string, OwnStatus>(), files: [] }, { leases: [], presence: [], declines: [], files: [], leaseAt: new Map() }]
       const kept = carryOver(previous, foldStatus(scanned.found, own.statuses, now), scanned.failed, state.scanMemory)
       state.scanMemory = kept.memory
       const bare = advance(previous, kept.found, state.selfKey ?? '', now, { intervalSeconds: interval })
-      const shared: Shared = state.dir ? await readShared($, state.dir) : { leases: [], presence: [], declines: [], files: [], leaseAt: new Map() }
       const mine = ownPresence(state, bare, shared.presence, now)
       const presence = mine ? [...shared.presence.filter(item => item.key !== mine.key), mine] : shared.presence
       const declines = [...shared.declines.filter(item => item.key !== state.selfKey), ...rounds.declines]
@@ -565,8 +628,7 @@ export async function tick($: EngineInterface, state: State, force = false) {
       if (writes && path) {
         // Read again right before writing: a newer version of the plugin may have written meanwhile,
         // and its file is not replaced with one that lacks what it keeps there.
-        const stat = await $.fs.stat(path).catch(() => undefined)
-        const current = await readText($, path)
+        const [stat, current] = await Promise.all([$.fs.stat(path).catch(() => undefined), readText($, path)])
         if (mayOverwrite(current, { now, mtimeMs: stat?.mtimeMs, intervalSeconds: interval })) {
           await $.fs.write(path, JSON.stringify(snapshot)).catch(() => undefined)
         }
@@ -585,7 +647,7 @@ export async function tick($: EngineInterface, state: State, force = false) {
     // spawn part: under `coordination.spawn: auto`, only the session that holds the scan lock
     // starts a coordinator, from what it has just published. Not waited for: a slow start must not
     // hold up the round. It notes its own failures.
-    if (turn.holds && state.known) void autoStart($, state, state.known.snapshot, leases).catch(() => undefined)
+    if (turn.holds && state.known) void autoStart($, state, state.known.snapshot, leases, now).catch(() => undefined)
     for (const event of mine.say) {
       // The same notice is not repeated inside two intervals, however often it is found.
       const said = dedupe(rounds.told, event, now, interval * 2000)
@@ -600,6 +662,7 @@ export async function tick($: EngineInterface, state: State, force = false) {
   } finally {
     state.isBusy = false
   }
+  return { didScan, lock }
 }
 
 /**
@@ -669,9 +732,17 @@ async function publish($: EngineInterface, state: State, snapshot: Snapshot, lea
   const rounds = roundsOf(state)
   const shown = overlayStatus(snapshot, rounds.statuses)
   rounds.shownMark = markOf(shown)
-  await update($, snapshotAtom, () => shown)
-  // board part: unchanged leases are not written again.
-  if (JSON.stringify(await read($, leasesAtom)) !== JSON.stringify(leases)) await update($, leasesAtom, () => leases)
+  const leasesText = JSON.stringify(leases)
+  const checkLeases = leasesText !== rounds.leasesText
+  const [, currentLeases] = await Promise.all([
+    update($, snapshotAtom, () => shown),
+    checkLeases ? read($, leasesAtom) : Promise.resolve(undefined),
+  ])
+  if (checkLeases) {
+    rounds.leasesText = leasesText
+    // board part: unchanged leases are not written again.
+    if (JSON.stringify(currentLeases) !== leasesText) await update($, leasesAtom, () => leases)
+  }
   state.known = { snapshot: shown, leases, now }
   $.ui.status(statusLine(shown, leases, state.selfKey))
   showNeedLine($, state, shown)
@@ -707,8 +778,12 @@ async function keepPresence($: EngineInterface, state: State, snapshot: Snapshot
   }
   state.bus.presence = all
   const ids = Object.fromEntries(all.map(item => [item.key, item.busId]))
-  const before = await read($, busAtom)
-  if (JSON.stringify(before.ids) !== JSON.stringify(ids)) await update($, busAtom, bus => ({ ...bus, ids }))
+  const idsText = JSON.stringify(ids)
+  if (idsText !== rounds.busIdsText) {
+    rounds.busIdsText = idsText
+    const before = await read($, busAtom)
+    if (JSON.stringify(before.ids) !== idsText) await update($, busAtom, bus => ({ ...bus, ids }))
+  }
 }
 
 export function presencePath(dir: string, key: string): string {
@@ -737,15 +812,17 @@ async function oneRound($: EngineInterface, state: State, generation: number) {
   if (generation !== rounds.generation) return
   const interval = state.settings.intervalSeconds * 1000
   let now = await $.clock.now()
+  let didScan = false
   if (now >= rounds.dueAt) {
-    await tick($, state).catch(() => undefined)
-    now = await $.clock.now()
-    rounds.dueAt = now + (await untilNext($, state, now).catch(() => interval))
+    const res = await tick($, state, false, now).catch(() => ({ didScan: false, lock: undefined }))
+    didScan = res.didScan
+    if (didScan) now = await $.clock.now()
+    rounds.dueAt = now + (await untilNext($, state, now, res.lock).catch(() => interval))
   }
   let delay = Math.max(MIN_ROUND_MS, rounds.dueAt - now)
   // With the board on screen, what the sessions say of themselves is read between the rounds.
   if (await isBoardShown($)) {
-    await glance($, state).catch(() => undefined)
+    if (!didScan) await glance($, state).catch(() => undefined)
     delay = Math.min(delay, BOARD_MS)
   }
   if (generation !== rounds.generation) return
@@ -815,6 +892,7 @@ export async function takeOffer($: EngineInterface, state: State) {
     const { decision } = await ownDecision($, state, snapshot, now)
     await claim($, state, decision, snapshot, now)
   }
+  roundsOf(state).offerText = undefined
   await update($, offerAtom, () => null)
   await tick($, state)
 }
@@ -827,6 +905,11 @@ export async function takeOffer($: EngineInterface, state: State) {
 export async function declineOffer($: EngineInterface, state?: State) {
   const offer = await read($, offerAtom)
   if (offer) await update($, declinedAtom, list => (list.includes(offer.scopeId) ? list : [...list, offer.scopeId]))
+  if (state) {
+    const rounds = roundsOf(state)
+    rounds.offerText = undefined
+    rounds.declinedSynced = false
+  }
   await update($, offerAtom, () => null)
   if (state) await ownDeclines($, state, await $.clock.now()).catch(() => undefined)
 }
