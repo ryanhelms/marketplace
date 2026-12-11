@@ -1,8 +1,10 @@
 // Native agent-bus SubprocessExtension worker (SubprocessProtocolVersion = 1).
 // Attaches Northstar to agent-bus's ExtensionHost WITHOUT modifying agent-bus core,
-// preserving agent-bus's strict transport-only boundary while gaining durable NATS
-// JetStream checkpoints, pause kill-switches, secret scrubbing, and DLQ replay.
+// preserving agent-bus's strict transport-only boundary while supporting crash-safe
+// disk-backed inbound spooling (ackInbound deletes, nackInbound requeues).
 
+import fs from 'node:fs';
+import path from 'node:path';
 import type { Readable, Writable } from 'node:stream';
 import { CORE_VERSION } from '../core/types.mts';
 import type { WebhookRoutingDecision } from '../core/webhook-router.mts';
@@ -49,13 +51,14 @@ export interface AgentBusInboundItem {
 
 export interface ExtensionWorkerOptions {
   readonly extensionName?: string | undefined;
+  readonly spoolPath?: string | undefined;
   readonly onBackboneEvent?: ((event: AgentBusBackboneEvent) => Promise<void> | void) | undefined;
 }
 
 /**
  * GoF Adapter + EIP Channel Adapter implementing agent-bus's JSON-RPC 2.0 v1
  * SubprocessExtension protocol (`initialize`, `event`, `eventBatch`, `pollInbound`,
- * `ackInbound`, `nackInbound`, `health`, `shutdown`).
+ * `ackInbound`, `nackInbound`, `health`, `shutdown`) with optional crash-safe spool file.
  */
 export class AgentBusSubprocessWorker {
   #extensionName: string;
@@ -65,18 +68,44 @@ export class AgentBusSubprocessWorker {
   #deliveredCount = 0;
   #ackedCount = 0;
   #nackedCount = 0;
+  readonly #spoolPath: string | undefined;
   readonly #inboundQueue: AgentBusInboundItem[] = [];
+  readonly #inFlight = new Map<string, AgentBusInboundItem>();
   readonly #onBackboneEvent: ((event: AgentBusBackboneEvent) => Promise<void> | void) | undefined;
 
   constructor(options: ExtensionWorkerOptions = {}) {
     this.#extensionName = options.extensionName ?? 'northstar-bridge';
+    this.#spoolPath = options.spoolPath;
     this.#onBackboneEvent = options.onBackboneEvent;
+    this.#loadSpool();
   }
 
-  /**
-   * Translates an accepted Northstar WebhookRoutingDecision targeting `agent-bus-room`
-   * into a canonical agent-bus InboundItem queued for `pollInbound` (or async push).
-   */
+  #loadSpool(): void {
+    if (!this.#spoolPath || !fs.existsSync(this.#spoolPath)) return;
+    try {
+      const raw = fs.readFileSync(this.#spoolPath, 'utf8');
+      const parsed = JSON.parse(raw) as unknown;
+      if (Array.isArray(parsed)) {
+        for (const item of parsed) {
+          if (item && typeof item === 'object' && 'id' in item) {
+            this.#inboundQueue.push(item as AgentBusInboundItem);
+          }
+        }
+      }
+    } catch {
+      // ignore corrupted/empty spool and start clean
+    }
+  }
+
+  #persistSpool(): void {
+    if (!this.#spoolPath) return;
+    fs.mkdirSync(path.dirname(this.#spoolPath), { recursive: true });
+    const allPending = [...this.#inFlight.values(), ...this.#inboundQueue];
+    const tmp = `${this.#spoolPath}.tmp`;
+    fs.writeFileSync(tmp, `${JSON.stringify(allPending, null, 2)}\n`, 'utf8');
+    fs.renameSync(tmp, this.#spoolPath);
+  }
+
   enqueueWebhookDecision(decision: WebhookRoutingDecision): AgentBusInboundItem[] {
     if (!decision.accepted) return [];
     const created: AgentBusInboundItem[] = [];
@@ -84,6 +113,7 @@ export class AgentBusSubprocessWorker {
       if (dispatch.target !== 'agent-bus-room' && dispatch.target !== 'tri-agent-swarm') continue;
       const room = dispatch.agentBusRoom ?? `roadmap-${dispatch.repo.split('/').pop() ?? 'repo'}`;
       const id = `ns-${decision.envelope.correlationId}-${dispatch.target}`;
+      if (this.#inFlight.has(id) || this.#inboundQueue.some((i) => i.id === id)) continue;
       const item: AgentBusInboundItem = {
         id,
         kind: 'post',
@@ -119,6 +149,7 @@ export class AgentBusSubprocessWorker {
       this.#inboundQueue.push(item);
       created.push(item);
     }
+    if (created.length > 0) this.#persistSpool();
     return created;
   }
 
@@ -130,12 +161,22 @@ export class AgentBusSubprocessWorker {
   }): Promise<Record<string, unknown> | null> {
     const { id, method, params = {} } = msg;
 
-    // Notifications from agent-bus (no id -> no reply)
     if (id === undefined || id === null) {
       if (method === 'ackInbound') {
-        const ids = Array.isArray(params.ids) ? params.ids : [];
+        const ids = Array.isArray(params.ids) ? params.ids.map(String) : [];
+        for (const itemId of ids) {
+          this.#inFlight.delete(itemId);
+        }
         this.#ackedCount += ids.length;
+        this.#persistSpool();
       } else if (method === 'nackInbound') {
+        const itemId = typeof params.id === 'string' ? params.id : '';
+        const item = itemId ? this.#inFlight.get(itemId) : undefined;
+        if (item) {
+          this.#inFlight.delete(itemId);
+          this.#inboundQueue.push(item);
+          this.#persistSpool();
+        }
         this.#nackedCount += 1;
       }
       return null;
@@ -185,6 +226,10 @@ export class AgentBusSubprocessWorker {
 
     if (method === 'pollInbound') {
       const items = this.#inboundQueue.splice(0, this.#inboundQueue.length);
+      for (const item of items) {
+        this.#inFlight.set(item.id, item);
+      }
+      this.#persistSpool();
       return ok({ items });
     }
 
@@ -197,12 +242,15 @@ export class AgentBusSubprocessWorker {
         backbone: this.#backbone,
         delivered: this.#deliveredCount,
         queued_inbound: this.#inboundQueue.length,
+        in_flight: this.#inFlight.size,
         acked: this.#ackedCount,
         nacked: this.#nackedCount,
+        durable_spool: Boolean(this.#spoolPath),
       });
     }
 
     if (method === 'shutdown') {
+      this.#persistSpool();
       this.#initialized = false;
       return ok({ ok: true });
     }

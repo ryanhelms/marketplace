@@ -97,7 +97,9 @@ async function main(): Promise<void> {
   }
 
   if (cmd === 'extension') {
-    await serveAgentBusExtension(process.stdin, process.stdout);
+    const spoolPath =
+      typeof flags.spool === 'string' ? path.resolve(flags.spool) : process.env.NORTHSTAR_EXTENSION_SPOOL || undefined;
+    await serveAgentBusExtension(process.stdin, process.stdout, { spoolPath });
     return;
   }
 

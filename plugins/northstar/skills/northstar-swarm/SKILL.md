@@ -34,9 +34,9 @@ Call `northstar_swarm_statement` to generate the tailored Round 1 prompts, then 
      ```
    - Focus: North Star progress, emergent capabilities unlocked by recent PRs, `revisit_trigger` checks on `maybe-later` / `moonshot` steps, and Trajectory Drift detection.
 2. **Codex (`codex-auditor`) — Engineering Reality & Dependency Critic:**
-   - Live `agent-bus` peer OR headless read-only CLI:
+   - Live `agent-bus` peer OR headless read-only CLI (`--ignore-user-config` prevents user hooks from stalling unattended swarms):
      ```bash
-     codex exec -s read-only -o /tmp/northstar-codex-r1.md "$CODEX_R1_PROMPT"
+     codex exec --ignore-user-config -s read-only -c model_reasoning_effort='"medium"' -o /tmp/northstar-codex-r1.md "$CODEX_R1_PROMPT"
      ```
    - Focus: Verify `exit_criteria` in actual code/commits before marking any step `shipped`, uncover hidden prerequisites, pressure-test effort/risk estimates, and reject Non-Goal violations.
 3. **Antigravity (`antigravity-explorer`) — Possibilities & Ecosystem Explorer:**
@@ -45,7 +45,7 @@ Call `northstar_swarm_statement` to generate the tailored Round 1 prompts, then 
 ### Round 2 — Adversarial Cross-Critique Debate
 Share a compact digest of Round 1 outputs across all three agents by resuming the exact same sessions (or continuing in the `agent-bus` room):
 - Claude: `claude -p --resume "$SESSION_UUID" --allowedTools "Read,Grep,Glob" --output-format json "$ROUND2_PROMPT"`
-- Codex: `codex exec resume --last -o /tmp/northstar-codex-r2.md "$ROUND2_PROMPT"`
+- Codex: `codex exec resume --ignore-user-config -c model_reasoning_effort='"low"' <SESSION_ID> -o /tmp/northstar-codex-r2.md "$ROUND2_PROMPT"`
 - Antigravity: reviews Claude + Codex proposals and maps synergies.
 
 Each agent votes `ENDORSE | REFINE | DEFER_MAYBE_LATER | REJECT_NON_GOAL | ESCALATE_TO_HUMAN` with concise reasoning and dependency fixes. Never flatten genuine 2-vs-1 disagreements — mark them `split-needs-human`.
