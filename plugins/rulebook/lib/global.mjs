@@ -20,14 +20,17 @@ import {
   ruleTargetsHarness,
 } from './compiler.mjs';
 import {
+  CONFIG_VERSION,
   DEFAULT_GLOBAL_CONFIG,
   PLUGIN_VERSION,
   globalConfigPath,
+  globalHubLockPath,
   globalManifestPath,
   globalRulesDir,
   loadCanonicalRulesFromDir,
   loadGlobalConfig,
   normalizeRuleRelPath,
+  readHubLockAt,
   readManifestAt,
   resolveGlobalHome,
   resolveHarnessHomes,
@@ -58,8 +61,12 @@ export function planGlobalProjections(env = process.env) {
   const harnessHomes = resolveHarnessHomes(env);
   const loaded = loadGlobalConfig(env);
   const globalCfg = loaded.config.global;
+  const lock = readHubLockAt(globalHubLockPath(env));
+  const hubOrder = Array.isArray(lock?.resolvedOrder) && lock.resolvedOrder.length > 0
+    ? lock.resolvedOrder
+    : (globalCfg.hubs || []).map((h) => h.name).filter(Boolean);
   const rules = loadCanonicalRulesFromDir(rulesRoot, rulesRoot);
-  const resolved = resolveValidRulesWithOverrides(rules);
+  const resolved = resolveValidRulesWithOverrides(rules, { hubOrder, lock });
 
   const errors = [...loaded.errors, ...resolved.errors];
   const warnings = [...resolved.warnings];
@@ -77,6 +84,7 @@ export function planGlobalProjections(env = process.env) {
       const pa = a.frontmatter.priority ?? 50;
       const pb = b.frontmatter.priority ?? 50;
       if (pa !== pb) return pa - pb;
+      if (a.layerRank !== b.layerRank) return a.layerRank - b.layerRank;
       return a.relPath.localeCompare(b.relPath);
     });
 
@@ -228,11 +236,16 @@ export function planGlobalProjections(env = process.env) {
     rulesRoot,
     harnessHomes,
     configExists: loaded.exists,
+    needsMigration: loaded.needsMigration,
     installed: Boolean(loaded.config.global.installed),
     config: loaded.config,
+    lock,
+    resolvedHubOrder: resolved.resolvedHubOrder,
     rules,
     validRules,
     overrides: resolved.overrides,
+    lockedViolations: resolved.lockedViolations,
+    budgetByOrigin: resolved.budgetByOrigin,
     projections,
     ruleProjections,
     errors,
@@ -414,7 +427,7 @@ export function initGlobal({
 
   const nextCfg = {
     ...loaded.config,
-    version: 2,
+    version: CONFIG_VERSION,
     initialized: true,
     initializedAt: loaded.config.initializedAt || now,
     pluginVersion: PLUGIN_VERSION,
@@ -492,6 +505,7 @@ export function upsertGlobalRule({
   priority,
   id,
   overrides,
+  locked,
   body,
   sync = true,
   force = false,
@@ -509,6 +523,7 @@ export function upsertGlobalRule({
   if (Array.isArray(harnesses) && harnesses.length > 0) fmData.harnesses = harnesses;
   if (priority !== undefined && priority !== null) fmData.priority = priority;
   if (overrides !== undefined && overrides !== '') fmData.overrides = overrides;
+  if (locked !== undefined) fmData.locked = Boolean(locked);
 
   const validation = validateRuleFrontmatter(fmData, `${rulesRoot}/${relPath}`);
   const globErrors = [];
@@ -527,7 +542,7 @@ export function upsertGlobalRule({
   }
 
   const fm = serializeFrontmatter(fmData, {
-    keyOrder: ['id', 'description', 'mode', 'paths', 'harnesses', 'priority', 'overrides'],
+    keyOrder: ['id', 'description', 'mode', 'paths', 'harnesses', 'priority', 'overrides', 'locked'],
     alwaysQuoteKeys: new Set(['description', 'paths', 'overrides']),
   });
   const cleanBody = String(body ?? '').replace(/\r\n/g, '\n').trim();
@@ -591,10 +606,33 @@ export function auditGlobal(env = process.env) {
     });
   }
 
-  for (const err of plan.errors) {
+  if (plan.needsMigration) {
     findings.push({
       severity: 'error',
-      code: 'invalid_global_rule',
+      code: 'config_migration_required',
+      provider: 'cross-provider',
+      file: globalConfigPath(env),
+      message: 'Global config uses legacy v1/v2 format. Run "rulebook config migrate --global --apply" (or rules_migrate_config with scope="global").',
+      docUri: 'rulebook://docs/index',
+    });
+  }
+
+  for (const lv of plan.lockedViolations || []) {
+    findings.push({
+      severity: 'error',
+      code: lv.code,
+      provider: 'cross-provider',
+      file: lv.file,
+      message: lv.message,
+      docUri: 'rulebook://docs/index',
+    });
+  }
+
+  for (const err of plan.errors) {
+    if (plan.lockedViolations?.some((lv) => lv.message === err)) continue;
+    findings.push({
+      severity: 'error',
+      code: /config version|Legacy singular/i.test(err) ? 'config_migration_required' : 'invalid_global_rule',
       provider: 'cross-provider',
       file: plan.rulesRoot,
       message: err,
@@ -734,6 +772,8 @@ export function auditGlobal(env = process.env) {
       warnings: warningCount,
       info: findings.filter((f) => f.severity === 'info').length,
     },
+    resolvedHubOrder: plan.resolvedHubOrder,
+    budgetByOrigin: plan.budgetByOrigin,
     budgets: {
       claudeGlobalMd: { path: claudeRoot, bytes: Buffer.byteLength(claudeContent, 'utf8'), lines: claudeLines },
       codexGlobalMd: { path: codexRoot, bytes: codexBytes, warningThresholdBytes: budgets.codexCombinedMaxBytes },

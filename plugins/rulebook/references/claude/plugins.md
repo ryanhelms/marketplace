@@ -16,6 +16,8 @@ sources:
   - "https://code.claude.com/docs/en/plugins/components.md"
   - "https://code.claude.com/docs/en/plugins/manifest-reference.md"
   - "https://code.claude.com/docs/en/plugins/host-marketplace.md"
+  - "https://code.claude.com/docs/en/plugins/create.md"
+  - "https://code.claude.com/docs/en/plugins/loading.md"
   - "https://code.claude.com/docs/en/skills.md"
 ---
 
@@ -51,3 +53,10 @@ sources:
 - Symlinks targeting elsewhere in the same marketplace are dereferenced (copied).
 - Symlinks targeting outside the marketplace are skipped for security.
 - Validate with `claude plugin validate --strict <plugin-dir>` (note: in `ryanhelms/marketplace`, vendored/marketplace plugins omit `version` in shipped `.claude-plugin/plugin.json` so `claude plugin update` follows commits).
+
+## Local Development & Zero-Install Debugging
+
+- **Session-only live load (official best practice)**: `claude --plugin-dir /path/to/plugin` (or `CLAUDE_CODE_PLUGIN_DIRS=/path/to/plugin` when flags cannot be passed). Also accepts a parent folder of plugins (each immediate child with `.claude-plugin/plugin.json` loads as `<name>@inline`).
+- **Precedence**: `--plugin-dir` / `CLAUDE_CODE_PLUGIN_DIRS` (`@inline`) loads in place directly from disk and silently overrides a same-named installed marketplace plugin (unlike `~/.claude/skills/<name>` `@skills-dir`, which loses to installed marketplace copies).
+- **Hot reload & diagnostics**: Edit files on disk and run `/reload-plugins` in-session; inspect with `/plugin` (**Installed** and **Errors** tabs), `/mcp`, `claude --plugin-dir <path> plugin list`, `claude --debug`, and `claude plugin eval`.
+- **Root `.mcp.json` caveat**: When running `claude --plugin-dir .` inside a plugin repo that has a root `.mcp.json`, Claude Code may also treat `.mcp.json` as a project MCP config; launch against a target test workspace (`cd /target && claude --plugin-dir /path/to/plugin`) or disable the project duplicate in gitignored `.claude/settings.local.json`.

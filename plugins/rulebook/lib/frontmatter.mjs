@@ -10,6 +10,7 @@ export const ALLOWED_RULE_KEYS = new Set([
   'harnesses',
   'priority',
   'overrides',
+  'locked',
 ]);
 
 function stripInlineComment(raw) {
@@ -375,7 +376,13 @@ export function validateRuleFrontmatter(data, relPath = '<rule>') {
   if (data.overrides !== undefined) {
     if (typeof data.overrides !== 'string' || !data.overrides.trim()) {
       errors.push(`${relPath}: "overrides" must be a non-empty relative path to a hub rule`);
+    } else if (data.overrides.split(/[\\/]/).includes('..')) {
+      errors.push(`${relPath}: "overrides" path cannot contain ".." traversal segments`);
     }
+  }
+
+  if (data.locked !== undefined && typeof data.locked !== 'boolean') {
+    errors.push(`${relPath}: "locked" must be a boolean (true or false)`);
   }
 
   return { errors, warnings };
