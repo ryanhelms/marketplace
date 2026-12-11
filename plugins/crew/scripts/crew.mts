@@ -2,6 +2,7 @@
 // Unified zero-dependency CLI & MCP entrypoint for Crew (Node >= 22.18 native type stripping).
 
 import { CrewFacade } from '../lib/core/facade.mts';
+import { redactTextWithBuiltinRegex, scanTextForDlpFindings } from '../lib/core/pipeline.mts';
 import { isDesignMode, isHarnessId, isRoleId, ROLE_IDS } from '../lib/core/types.mts';
 import {
   handleAntigravityPreInvocationHook,
@@ -11,9 +12,16 @@ import {
 import { loadWorkspaceAndHubRules } from '../lib/runtime/hub-loader.mts';
 import { startMcpServer } from '../lib/runtime/mcp-server.mts';
 import { delegateDesignerToOpus, probeDesignerEnvironment } from '../lib/runtime/opus-bridge.mts';
-import { probeWorkspace } from '../lib/runtime/repo-probe.mts';
+import { probeWorkspaceWithSpi } from '../lib/runtime/repo-probe.mts';
+import { createRuntimeDlpSanitizerPort, createSpiClientContainer } from '../lib/runtime/spi-port.mts';
+import { registerCrewContextProvider, unregisterCrewContextProvider } from '../lib/runtime/spi-provider.mts';
 
-function parseFlags(argv: readonly string[]): { readonly positional: string[]; readonly flags: Record<string, string | boolean> } {
+interface ParsedFlags {
+  readonly positional: string[];
+  readonly flags: Record<string, string | boolean>;
+}
+
+function parseFlags(argv: readonly string[]): ParsedFlags {
   const positional: string[] = [];
   const flags: Record<string, string | boolean> = {};
   for (let i = 0; i < argv.length; i += 1) {
@@ -63,6 +71,7 @@ Usage:
   crew design "<prompt>" [--repo <dir>] [--mode helms-console|bespoke-hallmark|redesign|audit] [--permission plan|acceptEdits] [--effort high|xhigh] [--budget 2.00]
   crew audit <role> --content "<text>" [--repo <dir>] [--paths a,b]
   crew hook <claude-user-prompt|antigravity-pre-invocation>
+  crew spi <register|unregister>
 
 Roles: ${ROLE_IDS.join(', ')}`);
 }
@@ -77,6 +86,19 @@ async function main(): Promise<void> {
   if (command === 'mcp') {
     startMcpServer();
     return;
+  }
+
+  if (command === 'spi') {
+    const sub = rest[0];
+    if (sub === 'register') {
+      console.log(JSON.stringify(registerCrewContextProvider(), null, 2));
+      return;
+    }
+    if (sub === 'unregister') {
+      console.log(JSON.stringify(unregisterCrewContextProvider(), null, 2));
+      return;
+    }
+    throw new Error('Usage: crew spi <register|unregister>');
   }
 
   if (command === 'hook') {
@@ -107,9 +129,9 @@ async function main(): Promise<void> {
 
   switch (command) {
     case 'status': {
-      const workspace = probeWorkspace(repoDir);
-      const loaded = loadWorkspaceAndHubRules(repoDir);
-      const designerEnvironment = probeDesignerEnvironment();
+      const workspace = await probeWorkspaceWithSpi(repoDir);
+      const loaded = await loadWorkspaceAndHubRules(repoDir);
+      const designerEnvironment = await probeDesignerEnvironment();
       console.log(
         JSON.stringify(
           {
@@ -117,6 +139,7 @@ async function main(): Promise<void> {
             roles: facade.listRoles(),
             discoveredHubs: loaded.discoveredHubs,
             repoLocalRuleCount: loaded.repoLocalRuleCount,
+            rulebookProvider: loaded.rulebookProvider,
             designerEnvironment,
           },
           null,
@@ -129,7 +152,7 @@ async function main(): Promise<void> {
     case 'route': {
       const prompt = positional.join(' ').trim();
       if (!prompt) throw new Error('Usage: crew route "<prompt>"');
-      const workspace = probeWorkspace(repoDir, { extraTouchedPaths: touchedPaths });
+      const workspace = await probeWorkspaceWithSpi(repoDir, { extraTouchedPaths: touchedPaths });
       const harnessRaw = readFlagString(flags, 'harness');
       const rolesRaw = readFlagString(flags, 'roles');
       const forcedRoles = rolesRaw
@@ -149,8 +172,8 @@ async function main(): Promise<void> {
     case 'compile': {
       const roleArg = positional[0];
       if (!isRoleId(roleArg)) throw new Error(`Invalid role. Expected one of: ${ROLE_IDS.join(', ')}`);
-      const workspace = probeWorkspace(repoDir, { extraTouchedPaths: touchedPaths });
-      const loaded = loadWorkspaceAndHubRules(repoDir);
+      const workspace = await probeWorkspaceWithSpi(repoDir, { extraTouchedPaths: touchedPaths });
+      const loaded = await loadWorkspaceAndHubRules(repoDir);
       const policy = facade.compileRolePolicy(roleArg, workspace, {
         extraRules: loaded.rules,
         touchedPaths: touchedPaths ?? workspace.touchedPaths,
@@ -163,8 +186,8 @@ async function main(): Promise<void> {
       const roleArg = positional[0];
       const prompt = positional.slice(1).join(' ').trim();
       if (!isRoleId(roleArg) || !prompt) throw new Error('Usage: crew brief <role> "<prompt>"');
-      const workspace = probeWorkspace(repoDir, { extraTouchedPaths: touchedPaths });
-      const loaded = loadWorkspaceAndHubRules(repoDir);
+      const workspace = await probeWorkspaceWithSpi(repoDir, { extraTouchedPaths: touchedPaths });
+      const loaded = await loadWorkspaceAndHubRules(repoDir);
       const briefing = facade.createRoleBrief({ role: roleArg, prompt, workspace, extraRules: loaded.rules });
       console.log(JSON.stringify(briefing, null, 2));
       return;
@@ -173,8 +196,8 @@ async function main(): Promise<void> {
     case 'design': {
       const prompt = positional.join(' ').trim();
       if (!prompt) throw new Error('Usage: crew design "<prompt>"');
-      const workspace = probeWorkspace(repoDir, { extraTouchedPaths: touchedPaths });
-      const loaded = loadWorkspaceAndHubRules(repoDir);
+      const workspace = await probeWorkspaceWithSpi(repoDir, { extraTouchedPaths: touchedPaths });
+      const loaded = await loadWorkspaceAndHubRules(repoDir);
       const modeRaw = readFlagString(flags, 'mode');
       const permissionRaw = readFlagString(flags, 'permission');
       const effortRaw = readFlagString(flags, 'effort');
@@ -210,8 +233,21 @@ async function main(): Promise<void> {
       const roleArg = positional[0];
       const content = readFlagString(flags, 'content') ?? '';
       if (!isRoleId(roleArg)) throw new Error(`Invalid role. Expected one of: ${ROLE_IDS.join(', ')}`);
-      const workspace = probeWorkspace(repoDir, { extraTouchedPaths: touchedPaths });
-      const audit = facade.auditHandoff({ role: roleArg, content, touchedPaths: touchedPaths ?? workspace.touchedPaths, workspace });
+      const workspace = await probeWorkspaceWithSpi(repoDir, { extraTouchedPaths: touchedPaths });
+      const spi = createSpiClientContainer({ workspaceRoot: repoDir });
+      const dlpPort = createRuntimeDlpSanitizerPort(spi, {
+        scanText: (text, channel) => scanTextForDlpFindings(text, channel),
+        redactText: (text, replacement) => redactTextWithBuiltinRegex(text, replacement),
+      });
+      const audit = await facade.auditHandoffWithDlp(
+        {
+          role: roleArg,
+          content,
+          touchedPaths: touchedPaths ?? workspace.touchedPaths,
+          workspace,
+        },
+        dlpPort,
+      );
       console.log(JSON.stringify(audit, null, 2));
       if (!audit.ok) process.exitCode = 1;
       return;

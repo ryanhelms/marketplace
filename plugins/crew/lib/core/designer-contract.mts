@@ -184,10 +184,12 @@ function asStringArray(value: unknown): string[] | null {
   return value.map((v) => scrubSecrets(v));
 }
 
-/** Validates and scrubs structured JSON returned from Claude Opus into DesignerOutputEnvelope. */
-export function parseDesignerOutput(raw: unknown):
+export type DesignerValidationResult =
   | { readonly ok: true; readonly output: DesignerOutputEnvelope; readonly warnings: readonly string[] }
-  | { readonly ok: false; readonly error: string } {
+  | { readonly ok: false; readonly error: string };
+
+/** Validates and scrubs structured JSON returned from Claude Opus into DesignerOutputEnvelope. */
+export function parseDesignerOutput(raw: unknown): DesignerValidationResult {
   let obj: unknown = raw;
   if (typeof raw === 'string') {
     try {

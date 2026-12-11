@@ -1,11 +1,20 @@
 // Runtime Rulebook Hub Loader:
-// Reads target repository `.rules/` + `.rules/hub/*/` and optional local rulebook hub checkouts
-// (`plugin-site-rulebook-hub`, `plugin-rulebook-hub`) into canonical `RuleDocument` entries.
+// Consumes `rulebook-engine@0.1` via Harness SPI (`status` + `effective-rules`) to load
+// governed hub rules without reading private rulebook configuration files, then merges
+// target repository `.rules/hub/*/` and `.rules/*.md` overrides (fail-open minimal fallback
+// when zero `rulebook-engine@0.1` providers exist).
 
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
+import type {
+  RulebookEffectiveRulesParams,
+  RulebookEffectiveRulesResult,
+  RulebookRuleSummary,
+  RulebookStatusParams,
+  RulebookStatusResult,
+} from '../core/spi-contracts.mts';
 import type { RoleId, RuleDocument, RuleMode, RuleSourceKind } from '../core/types.mts';
+import { createSpiClientContainer, type SpiClientContainer } from './spi-port.mts';
 
 const ALL_ROLES: readonly RoleId[] = [
   'architect',
@@ -25,6 +34,17 @@ interface ParsedFrontmatter {
   readonly overrides?: string | undefined;
 }
 
+interface ParsedRuleMarkdown {
+  readonly frontmatter: ParsedFrontmatter;
+  readonly title: string;
+  readonly directives: readonly string[];
+}
+
+interface InferredRuleRolesAndTags {
+  readonly roles: readonly RoleId[];
+  readonly tags: readonly string[];
+}
+
 function stripQuotes(value: string): string {
   const trimmed = value.trim();
   if (
@@ -36,11 +56,7 @@ function stripQuotes(value: string): string {
   return trimmed;
 }
 
-function parseRuleMarkdown(raw: string): {
-  readonly frontmatter: ParsedFrontmatter;
-  readonly title: string;
-  readonly directives: readonly string[];
-} {
+function parseRuleMarkdown(raw: string): ParsedRuleMarkdown {
   let body = raw;
   let description = '';
   let mode: RuleMode = 'always';
@@ -117,7 +133,7 @@ function parseRuleMarkdown(raw: string): {
   };
 }
 
-function inferRolesAndTags(relPath: string, text: string): { readonly roles: readonly RoleId[]; readonly tags: readonly string[] } {
+function inferRolesAndTags(relPath: string, text: string): InferredRuleRolesAndTags {
   const combined = `${relPath}\n${text}`.toLowerCase();
   const roles = new Set<RoleId>();
   const tags = new Set<string>();
@@ -234,85 +250,131 @@ function loadRulesFromDir(
   return docs;
 }
 
+function mapRuleSourceKind(summary: RulebookRuleSummary): RuleSourceKind {
+  const src = (summary.source ?? '').toLowerCase();
+  const scope = summary.scope.toLowerCase();
+  if (scope === 'workspace' || scope === 'repo-local' || src === 'repo-local') {
+    return 'repo-local';
+  }
+  if (src.includes('plugin-rulebook-hub')) {
+    return 'plugin-rulebook-hub';
+  }
+  if (src.includes('plugin-site-rulebook-hub') || scope === 'hub') {
+    return 'plugin-site-rulebook-hub';
+  }
+  if (scope === 'global') {
+    return 'plugin-rulebook-hub';
+  }
+  return 'crew-core';
+}
+
+function mapRuleSeverityPriority(severity: RulebookRuleSummary['severity']): number {
+  if (severity === 'error') return 12;
+  if (severity === 'warn') return 25;
+  return 40;
+}
+
+/** EIP Message Translator converting `rulebook-engine@0.1` summaries into `RuleDocument[]`. */
+export function translateRulebookSummary(summary: RulebookRuleSummary): RuleDocument {
+  const source = mapRuleSourceKind(summary);
+  const relPath = summary.id.includes('/') ? summary.id : `${summary.scope}/${summary.id}.md`;
+  const inferred = inferRolesAndTags(relPath, `${summary.title} ${(summary.tags ?? []).join(' ')}`);
+  const mergedTags = [...new Set([...(summary.tags ?? []), ...inferred.tags])];
+
+  return {
+    id: `${source}:${relPath}`,
+    relPath,
+    title: summary.title,
+    description: summary.title,
+    source,
+    mode: 'always',
+    priority: mapRuleSeverityPriority(summary.severity),
+    paths: [],
+    roles: inferred.roles,
+    packs: [summary.source ?? source],
+    tags: mergedTags,
+    directives: [summary.title],
+  };
+}
+
 export interface DiscoveredHubInfo {
-  readonly name: 'plugin-site-rulebook-hub' | 'plugin-rulebook-hub';
+  readonly name: string;
   readonly location: string;
   readonly ruleCount: number;
+  readonly provider?: string | undefined;
 }
 
 export interface LoadedHubContext {
   readonly rules: readonly RuleDocument[];
   readonly discoveredHubs: readonly DiscoveredHubInfo[];
   readonly repoLocalRuleCount: number;
+  readonly rulebookProvider: string | null;
+  readonly rulebookStatus: RulebookStatusResult | null;
 }
 
-function discoverExternalHubDirs(env: NodeJS.ProcessEnv): readonly { readonly name: 'plugin-site-rulebook-hub' | 'plugin-rulebook-hub'; readonly dir: string }[] {
-  const found: { name: 'plugin-site-rulebook-hub' | 'plugin-rulebook-hub'; dir: string }[] = [];
-  const candidatesByName: Record<'plugin-site-rulebook-hub' | 'plugin-rulebook-hub', string[]> = {
-    'plugin-site-rulebook-hub': [],
-    'plugin-rulebook-hub': [],
-  };
-
-  if (env['CREW_HUB_ROOT']) {
-    for (const name of ['plugin-site-rulebook-hub', 'plugin-rulebook-hub'] as const) {
-      candidatesByName[name].push(path.join(env['CREW_HUB_ROOT'], name));
-    }
-  }
-
-  // Check rulebook global hub registry (~/.config/rulebook/config.json) when present.
-  const rulebookConfigPath = path.join(
-    env['RULEBOOK_HOME'] || path.join(env['XDG_CONFIG_HOME'] || path.join(os.homedir(), '.config'), 'rulebook'),
-    'config.json',
-  );
-  if (fs.existsSync(rulebookConfigPath)) {
-    try {
-      const parsed: unknown = JSON.parse(fs.readFileSync(rulebookConfigPath, 'utf8'));
-      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
-        const hubsObj = (parsed as Record<string, unknown>)['hubs'];
-        if (hubsObj && typeof hubsObj === 'object' && !Array.isArray(hubsObj)) {
-          for (const name of ['plugin-site-rulebook-hub', 'plugin-rulebook-hub'] as const) {
-            const entry = (hubsObj as Record<string, unknown>)[name];
-            if (entry && typeof entry === 'object' && typeof (entry as Record<string, unknown>)['path'] === 'string') {
-              candidatesByName[name].push(String((entry as Record<string, unknown>)['path']));
-            }
-          }
-        }
-      }
-    } catch {
-      // ignore invalid global config
-    }
-  }
-
-  // Standard checkout convention relative to user's home directory (no hardcoded user names).
-  const home = os.homedir();
-  for (const name of ['plugin-site-rulebook-hub', 'plugin-rulebook-hub'] as const) {
-    candidatesByName[name].push(path.join(home, 'GitHub', 'ryanhelms', name));
-    candidatesByName[name].push(path.join(home, 'github', 'ryanhelms', name));
-  }
-
-  for (const name of ['plugin-site-rulebook-hub', 'plugin-rulebook-hub'] as const) {
-    for (const candidate of candidatesByName[name]) {
-      const rulesDir = path.join(candidate, 'rules');
-      if (fs.existsSync(path.join(candidate, 'rulebook-hub.json')) && fs.existsSync(rulesDir)) {
-        found.push({ name, dir: rulesDir });
-        break;
-      }
-    }
-  }
-
-  return found;
+export interface LoadHubRulesOptions {
+  readonly env?: NodeJS.ProcessEnv | undefined;
+  readonly harness?: string | null | undefined;
+  readonly spi?: SpiClientContainer | undefined;
 }
 
-export function loadWorkspaceAndHubRules(repoDir: string, env: NodeJS.ProcessEnv = process.env): LoadedHubContext {
+function isProcessEnv(value: LoadHubRulesOptions | NodeJS.ProcessEnv | undefined): value is NodeJS.ProcessEnv {
+  if (!value) return false;
+  return !('env' in value) && !('harness' in value) && !('spi' in value);
+}
+
+export async function loadWorkspaceAndHubRules(
+  repoDir: string,
+  optionsOrEnv: LoadHubRulesOptions | NodeJS.ProcessEnv = process.env,
+): Promise<LoadedHubContext> {
   const absRepo = path.resolve(repoDir);
+  const opts: LoadHubRulesOptions = isProcessEnv(optionsOrEnv) ? { env: optionsOrEnv } : optionsOrEnv;
+  const env = opts.env ?? process.env;
+  const spi = opts.spi ?? createSpiClientContainer({ env, workspaceRoot: absRepo });
+
   const rules: RuleDocument[] = [];
   const discoveredHubs: DiscoveredHubInfo[] = [];
+  const seenIds = new Set<string>();
+  let rulebookProvider: string | null = null;
+  let rulebookStatus: RulebookStatusResult | null = null;
 
-  // 1. External registered/checked-out hubs
-  for (const hub of discoverExternalHubDirs(env)) {
-    const loaded = loadRulesFromDir(hub.dir, hub.name, hub.name);
-    rules.push(...loaded);
-    discoveredHubs.push({ name: hub.name, location: path.basename(path.dirname(hub.dir)), ruleCount: loaded.length });
+  // 1. Query `rulebook-engine@0.1` SPI provider (fail-open when zero providers exist)
+  const statusOutcome = await spi.invokeSingleton<RulebookStatusParams, RulebookStatusResult>(
+    'rulebook-engine@0.1',
+    'status',
+    { repoRoot: absRepo },
+    { requiredFeatures: ['status'], contractRange: '^0.1.0' },
+  );
+
+  if (statusOutcome.ok) {
+    rulebookProvider = statusOutcome.provider;
+    rulebookStatus = statusOutcome.result;
+  }
+
+  const effectiveOutcome = await spi.invokeSingleton<RulebookEffectiveRulesParams, RulebookEffectiveRulesResult>(
+    'rulebook-engine@0.1',
+    'effective-rules',
+    { repoRoot: absRepo, harness: opts.harness ?? null, scope: 'merged' },
+    { requiredFeatures: ['effective-rules'], contractRange: '^0.1.0' },
+  );
+
+  if (effectiveOutcome.ok) {
+    rulebookProvider = effectiveOutcome.provider;
+    const translated = effectiveOutcome.result.rules.map(translateRulebookSummary);
+    for (const doc of translated) {
+      if (!seenIds.has(doc.id)) {
+        seenIds.add(doc.id);
+        rules.push(doc);
+      }
+    }
+    if (rulebookStatus?.hubSource || translated.length > 0) {
+      discoveredHubs.push({
+        name: rulebookStatus?.hubSource ?? 'rulebook-engine',
+        location: `spi:${effectiveOutcome.provider}`,
+        ruleCount: translated.length,
+        provider: effectiveOutcome.provider,
+      });
+    }
   }
 
   // 2. Materialized hubs inside target repo `.rules/hub/<name>/`
@@ -323,7 +385,19 @@ export function loadWorkspaceAndHubRules(repoDir: string, env: NodeJS.ProcessEnv
       const source: RuleSourceKind =
         ent.name === 'plugin-rulebook-hub' ? 'plugin-rulebook-hub' : 'plugin-site-rulebook-hub';
       const loaded = loadRulesFromDir(path.join(materializedHubRoot, ent.name), source, ent.name);
-      rules.push(...loaded);
+      for (const doc of loaded) {
+        if (!seenIds.has(doc.id)) {
+          seenIds.add(doc.id);
+          rules.push(doc);
+        }
+      }
+      if (loaded.length > 0 && !discoveredHubs.some((h) => h.name === ent.name)) {
+        discoveredHubs.push({
+          name: ent.name,
+          location: '.rules/hub',
+          ruleCount: loaded.length,
+        });
+      }
     }
   }
 
@@ -332,11 +406,18 @@ export function loadWorkspaceAndHubRules(repoDir: string, env: NodeJS.ProcessEnv
   const repoLocalRules = fs.existsSync(repoLocalDir)
     ? loadRulesFromDir(repoLocalDir, 'repo-local', 'repo-local')
     : [];
-  rules.push(...repoLocalRules);
+  for (const doc of repoLocalRules) {
+    if (!seenIds.has(doc.id)) {
+      seenIds.add(doc.id);
+      rules.push(doc);
+    }
+  }
 
   return {
     rules,
     discoveredHubs,
     repoLocalRuleCount: repoLocalRules.length,
+    rulebookProvider,
+    rulebookStatus,
   };
 }

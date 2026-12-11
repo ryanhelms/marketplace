@@ -7,6 +7,7 @@ import {
   buildDesignerBrief,
   parseDesignerOutput,
   resolveDesignConflictStrategy,
+  type DesignerValidationResult,
 } from './designer-contract.mts';
 import { AuditWireTap, CrewEventBus } from './event-bus.mts';
 import {
@@ -22,6 +23,7 @@ import {
   HandoffAdmissionPipeline,
   type HandoffAuditInput,
 } from './pipeline.mts';
+import type { DlpSanitizerPort } from './spi-contracts.mts';
 import {
   ContextRoleRouter,
   ROLE_REGISTRY,
@@ -29,6 +31,7 @@ import {
   listRoleDefinitions,
   type RoleDefinition,
   type RouteTaskOptions,
+  type RoutingScorePayload,
 } from './router.mts';
 import { PolicyAggregator } from './rules-compiler.mts';
 import type {
@@ -37,7 +40,6 @@ import type {
   DesignMode,
   DesignerBriefEnvelope,
   DesignerDelegationOptions,
-  DesignerOutputEnvelope,
   HandoffAuditResult,
   HandoffMemento,
   RoleBriefing,
@@ -75,7 +77,7 @@ export class CrewFacade {
     return listRoleDefinitions();
   }
 
-  routeTask(prompt: string, workspace: WorkspaceSnapshot, options: RouteTaskOptions = {}): TaskEnvelope<{ readonly scores: Readonly<Record<RoleId, number>> }> {
+  routeTask(prompt: string, workspace: WorkspaceSnapshot, options: RouteTaskOptions = {}): TaskEnvelope<RoutingScorePayload> {
     return this.#router.route(prompt, workspace, options);
   }
 
@@ -178,7 +180,7 @@ export class CrewFacade {
   validateDesignerResponse(
     raw: unknown,
     correlationId = 'design-validate',
-  ): { readonly ok: true; readonly output: DesignerOutputEnvelope; readonly warnings: readonly string[] } | { readonly ok: false; readonly error: string } {
+  ): DesignerValidationResult {
     const parsed = parseDesignerOutput(raw);
     if (!parsed.ok) {
       this.dlq.record('designer:opus', parsed.error, typeof raw === 'string' ? raw : JSON.stringify(raw), correlationId);
@@ -192,6 +194,10 @@ export class CrewFacade {
 
   auditHandoff(input: HandoffAuditInput): HandoffAuditResult {
     return this.#admission.audit(input);
+  }
+
+  auditHandoffWithDlp(input: HandoffAuditInput, dlpPort?: DlpSanitizerPort): Promise<HandoffAuditResult> {
+    return this.#admission.auditWithDlp(input, dlpPort);
   }
 
   captureHandoff(input: {
