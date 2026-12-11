@@ -7,6 +7,13 @@ All notable changes to this project are documented here. Versions follow
 
 ## [Unreleased]
 
+## [1.18.2] - 2026-12-11
+
+### Fixed
+
+- deploy agent-bus 2.4.2 (#50) (e826b84)
+  Vendors agent-bus 2.4.2 (was 2.4.1) from ryanhelms/agent-bus@410dfc4, built, tested and strict-validated by ryanhelms/agent-bus CI (https://github.com/ryanhelms/agent-bus/actions/runs/48710994856).
+
 ## [1.18.1] - 2026-12-11
 
 ### Fixed
