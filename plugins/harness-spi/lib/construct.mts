@@ -1,17 +1,33 @@
 // Contract-bound Plugin Construction Planner hydrated from HTTP /v0.1/bundle (or cached/local mirror).
-import { createCatalogClient } from './catalog-client.mjs';
-import { SPI_VERSION, contractSlug } from './paths.mjs';
-import { channelToDefaultVersion, parseContractRef } from './semver.mjs';
+import { createCatalogClient } from './catalog-client.mts';
+import { SPI_VERSION, contractSlug } from './paths.mts';
+import type { BaseObjectArtifact } from './search-engine.mts';
+import { channelToDefaultVersion, parseContractRef } from './semver.mts';
+import type { ContractSpecification } from './types.mts';
 
-const EXT_BY_LANG = {
+const EXT_BY_LANG: Record<string, string> = {
   esm: 'mjs',
   js: 'mjs',
-  ts: 'ts',
+  ts: 'mts',
+  mts: 'mts',
   python: 'py',
   go: 'go',
   bash: 'sh',
   json: 'json',
 };
+
+export interface PlanPluginConstructionOptions {
+  readonly contractId: string;
+  readonly version?: string | null;
+  readonly role?: string;
+  readonly pluginName?: string | null;
+  readonly providerId?: string | null;
+  readonly lang?: string;
+  readonly transport?: string;
+  readonly features?: readonly string[] | null;
+  readonly env?: NodeJS.ProcessEnv;
+  readonly cwd?: string;
+}
 
 export async function planPluginConstruction({
   contractId,
@@ -24,7 +40,7 @@ export async function planPluginConstruction({
   features = null,
   env = process.env,
   cwd = process.cwd(),
-} = {}) {
+}: PlanPluginConstructionOptions): Promise<Record<string, unknown>> {
   const ref = parseContractRef(contractId);
   const targetVersion = version || ref?.contractVersion || null;
 
@@ -32,7 +48,7 @@ export async function planPluginConstruction({
   const bundle = await client.getConstructionBundle({ contractId, version: targetVersion, role, lang, transport, cwd });
   if (!bundle.ok) return bundle;
 
-  const contract = bundle.contract;
+  const contract = bundle.contract as ContractSpecification;
   const channel = contract.id || ref?.contract || contractId;
   const resolvedContractVersion = contract.version || targetVersion || channelToDefaultVersion(channel);
   const slug = contractSlug(channel);
@@ -40,9 +56,8 @@ export async function planPluginConstruction({
   const cleanName = pluginName || `my-${baseStem}-${role}`;
   const cleanProviderId = providerId || cleanName;
   const ext = EXT_BY_LANG[lang] || 'mjs';
-  const selectedFeatures = Array.isArray(features) && features.length > 0
-    ? features
-    : [...(contract.features?.required || [])];
+  const selectedFeatures =
+    Array.isArray(features) && features.length > 0 ? [...features] : [...(contract.features?.required || [])];
 
   const capabilities = {
     spiVersion: SPI_VERSION,
@@ -80,7 +95,7 @@ export async function planPluginConstruction({
         }),
   };
 
-  let sampleDescriptor = null;
+  let sampleDescriptor: Record<string, unknown> | null = null;
   if (role !== 'consumer') {
     sampleDescriptor = {
       spiVersion: SPI_VERSION,
@@ -117,15 +132,19 @@ export async function planPluginConstruction({
     };
   }
 
-  const files = (bundle.template?.files || []).map((f) => ({
+  const template = bundle.template as { files?: Array<{ path: string; purpose: string }> } | undefined;
+  const files = (template?.files || []).map((f) => ({
     path: f.path.replace('<ext>', ext).replace('<contract-slug>', slug).replace('<id>', cleanProviderId),
     purpose: f.purpose,
   }));
 
+  const baseObjectsMap = (bundle.baseObjects || {}) as Record<string, BaseObjectArtifact>;
+  const meta = bundle.meta as { source?: string } | undefined;
+
   return {
     ok: true,
     spiVersion: SPI_VERSION,
-    source: bundle.meta?.source || 'catalog',
+    source: meta?.source || 'catalog',
     plan: {
       pluginName: cleanName,
       providerId: role === 'consumer' ? null : cleanProviderId,
@@ -140,7 +159,7 @@ export async function planPluginConstruction({
       files,
       capabilities,
       sampleDescriptor,
-      baseObjects: Object.entries(bundle.baseObjects || {}).map(([id, obj]) => ({
+      baseObjects: Object.entries(baseObjectsMap).map(([id, obj]) => ({
         id,
         name: obj.name,
         summary: obj.summary,
