@@ -7,6 +7,18 @@ All notable changes to this project are documented here. Versions follow
 
 ## [Unreleased]
 
+## [1.21.0] - 2026-12-11
+
+### Added
+
+- deploy rulebook 0.3.0 (#52) (2fd91c5)
+  Vendors rulebook 0.3.0 (was 0.2.0) from ryanhelms/rulebook@dc6ea9b, built, tested and strict-validated by ryanhelms/rulebook CI (https://github.com/ryanhelms/rulebook/actions/runs/48713383195).
+
+### Fixed
+
+- deploy plugin-forge 0.4.1 (#54) (caf6a90)
+  Vendors plugin-forge 0.4.1 (was 0.4.0) from ryanhelms/plugin-forge@665d026, built, tested and strict-validated by ryanhelms/plugin-forge CI (https://github.com/ryanhelms/plugin-forge/actions/runs/48716582921).
+
 ## [1.20.0] - 2026-12-11
 
 ### Added
