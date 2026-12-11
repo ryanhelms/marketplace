@@ -15,17 +15,86 @@ function compareSemver(a, b) {
   return 0;
 }
 
-export function syncRules({ repoDir, check = false, fetch = false, env = process.env }) {
+function isLegacyRulebookConfig(absRepo) {
+  const cfgPath = path.join(absRepo, '.rules', 'config.json');
+  if (!fs.existsSync(cfgPath)) return false;
+  try {
+    const cfg = JSON.parse(fs.readFileSync(cfgPath, 'utf8'));
+    return (cfg.version ?? 1) < 3 || Object.prototype.hasOwnProperty.call(cfg, 'hub');
+  } catch {
+    return false;
+  }
+}
+
+export function syncRules({ repoDir, check = false, fetch = false, migrate = false, env = process.env }) {
   const absRepo = path.resolve(repoDir);
   const cli = locateRulebookCli(env);
+  let migration = null;
+
+  if (migrate) {
+    if (!cli) {
+      return {
+        ok: false,
+        mode: 'rulebook-config-migrate',
+        error: 'Cannot migrate .rules/config.json to v3 because the rulebook CLI was not found locally.',
+      };
+    }
+    try {
+      const migrateStdout = execFileSync(
+        process.execPath,
+        [cli, 'config', 'migrate', '--repo', absRepo, '--apply'],
+        { encoding: 'utf8', env, stdio: ['ignore', 'pipe', 'pipe'] },
+      );
+      migration = JSON.parse(migrateStdout);
+      if (fs.existsSync(path.join(absRepo, '.rules', 'sync.mjs'))) {
+        execFileSync(
+          process.execPath,
+          [cli, 'init', '--repo', absRepo, '--embed-sync'],
+          { encoding: 'utf8', env, stdio: ['ignore', 'pipe', 'pipe'] },
+        );
+        migration.refreshedEmbeddedSync = true;
+      }
+    } catch (err) {
+      const raw = err.stdout ? String(err.stdout).trim() : '';
+      return {
+        ok: false,
+        mode: 'rulebook-config-migrate',
+        error: err.stderr ? String(err.stderr).trim() : raw || err.message,
+      };
+    }
+  }
+
   if (cli && fetch) {
     const args = [cli, 'hub', 'sync', '--repo', absRepo, '--fetch'];
     if (check) args.push('--check');
     try {
       const stdout = execFileSync(process.execPath, args, { encoding: 'utf8', env, stdio: ['ignore', 'pipe', 'pipe'] });
-      return { ok: true, mode: 'rulebook-hub-sync', result: JSON.parse(stdout) };
+      return { ok: true, mode: 'rulebook-hub-sync', ...(migration ? { migration } : {}), result: JSON.parse(stdout) };
     } catch (err) {
-      return { ok: false, mode: 'rulebook-hub-sync', error: err.stderr ? String(err.stderr).trim() : err.message };
+      const rawStdout = err.stdout ? String(err.stdout).trim() : '';
+      const rawStderr = err.stderr ? String(err.stderr).trim() : '';
+      const combined = rawStderr || rawStdout || err.message;
+      const needsMigration = isLegacyRulebookConfig(absRepo) || /v3 migration|config_migration_required/i.test(combined);
+      let parsed = null;
+      try {
+        if (rawStdout) parsed = JSON.parse(rawStdout);
+      } catch {
+        // non-JSON stdout
+      }
+      return {
+        ok: false,
+        mode: 'rulebook-hub-sync',
+        ...(migration ? { migration } : {}),
+        ...(needsMigration
+          ? {
+              needsMigration: true,
+              remediation:
+                'Run forge_sync_rules(migrate: true, fetch: true) or `rulebook config migrate --repo . --apply && rulebook init --repo . --embed-sync`.',
+            }
+          : {}),
+        ...(parsed ? { result: parsed } : {}),
+        error: combined,
+      };
     }
   }
 
@@ -35,19 +104,41 @@ export function syncRules({ repoDir, check = false, fetch = false, env = process
     if (check) args.push('--check');
     try {
       const stdout = execFileSync(process.execPath, args, { cwd: absRepo, encoding: 'utf8', env, stdio: ['ignore', 'pipe', 'pipe'] });
-      return { ok: true, mode: 'embedded-sync', result: JSON.parse(stdout) };
+      return { ok: true, mode: 'embedded-sync', ...(migration ? { migration } : {}), result: JSON.parse(stdout) };
     } catch (err) {
       const raw = err.stdout ? String(err.stdout).trim() : '';
+      const rawStderr = err.stderr ? String(err.stderr).trim() : '';
+      const needsMigration =
+        isLegacyRulebookConfig(absRepo) || /v3 migration|config_migration_required/i.test(`${rawStderr}\n${raw}`);
       try {
-        return { ok: false, mode: 'embedded-sync', result: JSON.parse(raw) };
+        return {
+          ok: false,
+          mode: 'embedded-sync',
+          ...(migration ? { migration } : {}),
+          ...(needsMigration ? { needsMigration: true } : {}),
+          result: JSON.parse(raw),
+        };
       } catch {
-        return { ok: false, mode: 'embedded-sync', error: err.stderr ? String(err.stderr).trim() : err.message };
+        return {
+          ok: false,
+          mode: 'embedded-sync',
+          ...(migration ? { migration } : {}),
+          ...(needsMigration
+            ? {
+                needsMigration: true,
+                remediation:
+                  'Run forge_sync_rules(migrate: true, fetch: true) or `rulebook config migrate --repo . --apply && rulebook init --repo . --embed-sync`.',
+              }
+            : {}),
+          error: rawStderr || err.message,
+        };
       }
     }
   }
 
   return {
     ok: false,
+    ...(migration ? { migration } : {}),
     error: `Neither .rules/sync.mjs nor rulebook CLI was found for ${absRepo}.`,
   };
 }

@@ -1,5 +1,5 @@
 // Scaffolding engine for multi-harness marketplace plugins, self-contained React+Vite
-// Cloudflare static websites, local GitHub Actions workflows, and shared plugin-rulebook-hub sync.
+// Cloudflare static websites, local GitHub Actions workflows, pre-commit hooks, and shared plugin-site-rulebook-hub sync.
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -12,8 +12,8 @@ export const PLUGIN_ROOT = fileURLToPath(new URL('..', import.meta.url));
 export const BUNDLED_SITE_TEMPLATE = path.join(PLUGIN_ROOT, 'templates', 'site');
 export const DEFAULT_MARKETPLACE = 'ryanhelms/marketplace';
 export const DEFAULT_MARKETPLACE_ALIAS = 'ryanhelms';
-export const DEFAULT_RULEBOOK_HUB = 'plugin-rulebook-hub';
-export const DEFAULT_RULEBOOK_REMOTE = 'https://github.com/ryanhelms/plugin-rulebook-hub.git';
+export const DEFAULT_RULEBOOK_HUB = 'plugin-site-rulebook-hub';
+export const DEFAULT_RULEBOOK_REMOTE = 'https://github.com/ryanhelms/plugin-site-rulebook-hub.git';
 
 function sanitizeSlug(name) {
   const clean = String(name ?? '')
@@ -44,8 +44,9 @@ function writeJson(filePath, data, dryRun, written) {
   writeText(filePath, `${JSON.stringify(data, null, 2)}\n`, dryRun, written);
 }
 
-function copyDirFiltered(srcDir, dstDir, dryRun, written, overwrite = false) {
+function copyDirFiltered(srcDir, dstDir, dryRun, written, overwrite = false, skipNames = new Set()) {
   for (const ent of fs.readdirSync(srcDir, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
+    if (skipNames.has(ent.name)) continue;
     const src = path.join(srcDir, ent.name);
     const dst = path.join(dstDir, ent.name);
     if (ent.isDirectory()) {
@@ -325,7 +326,7 @@ export function wireRulebook(repoDir, { pack = 'plugin-full', dryRun = false, en
     configPath,
     `${JSON.stringify(
       {
-        version: 2,
+        version: 3,
         initialized: true,
         scope: 'project',
         harnesses: ['claude', 'codex', 'antigravity'],
@@ -333,14 +334,16 @@ export function wireRulebook(repoDir, { pack = 'plugin-full', dryRun = false, en
         claudeOnDemand: 'skill',
         claudeManual: 'skill',
         codexIndex: true,
-        hub: {
-          enabled: true,
-          name: DEFAULT_RULEBOOK_HUB,
-          remote: DEFAULT_RULEBOOK_REMOTE,
-          packs: [pack],
-          include: [],
-          exclude: [],
-        },
+        hubs: [
+          {
+            enabled: true,
+            name: DEFAULT_RULEBOOK_HUB,
+            remote: DEFAULT_RULEBOOK_REMOTE,
+            packs: [pack],
+            include: [],
+            exclude: [],
+          },
+        ],
       },
       null,
       2,
@@ -352,7 +355,7 @@ export function wireRulebook(repoDir, { pack = 'plugin-full', dryRun = false, en
     synced: false,
     hub: DEFAULT_RULEBOOK_HUB,
     pack,
-    note: 'Wrote portable .rules/config.json. Run rulebook hub sync to materialize hub rules and projections.',
+    note: 'Wrote portable v3 .rules/config.json. Run rulebook hub sync to materialize hub rules and projections.',
   };
 }
 
@@ -387,7 +390,32 @@ export function addSite({
   const resolvedWorker = workerName || `${slug}-site`;
 
   const written = [];
-  copyDirFiltered(templateSource, siteDir, dryRun, written, overwrite);
+  copyDirFiltered(templateSource, siteDir, dryRun, written, overwrite, new Set(['.githooks']));
+
+  // Install tracked repo-root .githooks/pre-commit from template (and activate core.hooksPath if inside a git repo)
+  const templatePreCommit = path.join(templateSource, '.githooks', 'pre-commit');
+  if (fs.existsSync(templatePreCommit)) {
+    const hookDst = path.join(absRepo, '.githooks', 'pre-commit');
+    if (overwrite || !fs.existsSync(hookDst)) {
+      written.push(hookDst);
+      if (!dryRun) {
+        fs.mkdirSync(path.dirname(hookDst), { recursive: true });
+        fs.copyFileSync(templatePreCommit, hookDst);
+        fs.chmodSync(hookDst, 0o755);
+      }
+    }
+    if (!dryRun && fs.existsSync(path.join(absRepo, '.git'))) {
+      try {
+        execFileSync('git', ['config', 'core.hooksPath', '.githooks'], {
+          cwd: absRepo,
+          stdio: ['ignore', 'pipe', 'pipe'],
+          env,
+        });
+      } catch {
+        // Non-fatal if git is unavailable or directory is not a valid git worktree
+      }
+    }
+  }
 
   // Auto-populate site/plugin.site.json from actual plugin manifest & discovered skills/MCP/commands
   const capabilities = discoverPluginCapabilities(absRepo);
@@ -468,6 +496,8 @@ export function addSite({
       const rootPkg = JSON.parse(fs.readFileSync(rootPkgPath, 'utf8'));
       const desiredScripts = {
         'check:rules': 'node .rules/sync.mjs --check',
+        'check:precommit': 'node site/scripts/check-docs-precommit.mjs',
+        'hooks:install': 'npm --prefix site run hooks:install',
         'validate:deploy': 'node site/scripts/validate-deploy-config.mjs --site-dir site',
         'validate:deploy:secrets': 'node site/scripts/validate-deploy-config.mjs --site-dir site --check-secrets',
         'setup:github': 'node site/scripts/setup-github-deploy.mjs --site-dir site',
@@ -664,6 +694,8 @@ export function initPlugin({
         'check:rules': 'node .rules/sync.mjs --check',
         ...(withSite
           ? {
+              'check:precommit': 'node site/scripts/check-docs-precommit.mjs',
+              'hooks:install': 'npm --prefix site run hooks:install',
               'validate:deploy': 'node site/scripts/validate-deploy-config.mjs --site-dir site',
               'validate:deploy:secrets': 'node site/scripts/validate-deploy-config.mjs --site-dir site --check-secrets',
               'setup:github': 'node site/scripts/setup-github-deploy.mjs --site-dir site',

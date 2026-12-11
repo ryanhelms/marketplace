@@ -1,6 +1,6 @@
 {
   "name": "plugin-forge",
-  "version": "0.4.0",
+  "version": "0.4.1",
   "private": true,
   "type": "module",
   "description": "End-to-end plugin development, website templating, rulebook sync, and deployment toolkit for ryanhelms/marketplace.",
@@ -14,6 +14,8 @@
     "validate:deploy:secrets": "node scripts/plugin-forge.mjs validate-deploy --repo . --check-secrets",
     "setup:github": "node scripts/plugin-forge.mjs setup-github --repo .",
     "check:rules": "node .rules/sync.mjs --check",
+    "check:precommit": "node site/scripts/check-docs-precommit.mjs",
+    "hooks:install": "npm --prefix site run hooks:install",
     "site:dev": "npm --prefix site run dev",
     "site:build": "npm --prefix site run build",
     "site:test": "npm --prefix site run typecheck && npm --prefix site test && npm --prefix site run build"
