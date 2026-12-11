@@ -1,0 +1,12 @@
+{
+  "crew-role-router": {
+    "enabled": true,
+    "PreInvocation": [
+      {
+        "type": "command",
+        "command": "node ./scripts/crew.mts hook antigravity-pre-invocation",
+        "timeout": 5
+      }
+    ]
+  }
+}

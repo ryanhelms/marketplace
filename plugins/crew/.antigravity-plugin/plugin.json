@@ -1,0 +1,31 @@
+{
+  "$schema": "https://antigravity.google/schemas/v1/plugin.json",
+  "name": "crew",
+  "displayName": "Crew",
+  "version": "0.1.0",
+  "description": "Context-driven multi-harness Role Skills engine for Google Antigravity, Claude Code, and OpenAI Codex with dynamic GoF/EIP routing, centralized rulebook-hub compilation, prompt hooks, and guarded Claude Opus designer delegation.",
+  "author": {
+    "name": "ryanhelms"
+  },
+  "repository": "https://github.com/ryanhelms/crew",
+  "homepage": "https://crew.helms.ai",
+  "license": "MIT",
+  "keywords": [
+    "crew",
+    "roles",
+    "skills",
+    "routing",
+    "gof",
+    "eip",
+    "atomic-design",
+    "rulebook",
+    "claude",
+    "codex",
+    "antigravity"
+  ],
+  "suggestedPrompts": [
+    "Route this task with Crew and generate an execution routing slip",
+    "Run Crew architect and planner against our rulebook hub policies",
+    "Delegate a UI specification to Crew designer on Claude Opus"
+  ]
+}

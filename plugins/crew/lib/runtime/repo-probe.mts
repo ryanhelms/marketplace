@@ -1,0 +1,129 @@
+// Fast, bounded Node workspace probe building a browser-native WorkspaceSnapshot.
+
+import { execFileSync } from 'node:child_process';
+import fs from 'node:fs';
+import path from 'node:path';
+import type { WorkspaceSnapshot } from '../core/types.mts';
+
+function readJsonSafe(filePath: string): Record<string, unknown> | null {
+  try {
+    const parsed: unknown = JSON.parse(fs.readFileSync(filePath, 'utf8'));
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed)
+      ? (parsed as Record<string, unknown>)
+      : null;
+  } catch {
+    return null;
+  }
+}
+
+function collectDependencies(pkg: Record<string, unknown> | null): string[] {
+  if (!pkg) return [];
+  const names = new Set<string>();
+  for (const field of ['dependencies', 'devDependencies', 'peerDependencies']) {
+    const section = pkg[field];
+    if (section && typeof section === 'object' && !Array.isArray(section)) {
+      for (const dep of Object.keys(section as Record<string, unknown>)) {
+        names.add(dep);
+      }
+    }
+  }
+  return [...names].sort();
+}
+
+function collectSubscribedHubs(repoDir: string): string[] {
+  const hubs = new Set<string>();
+  const rulesConfig = readJsonSafe(path.join(repoDir, '.rules', 'config.json'));
+  const hubSection = rulesConfig?.['hubs'];
+  if (Array.isArray(hubSection)) {
+    for (const item of hubSection) {
+      if (item && typeof item === 'object' && typeof (item as Record<string, unknown>)['name'] === 'string') {
+        hubs.add(String((item as Record<string, unknown>)['name']));
+      }
+    }
+  } else if (hubSection && typeof hubSection === 'object') {
+    for (const name of Object.keys(hubSection as Record<string, unknown>)) {
+      hubs.add(name);
+    }
+  }
+
+  const hubDir = path.join(repoDir, '.rules', 'hub');
+  if (fs.existsSync(hubDir)) {
+    try {
+      for (const ent of fs.readdirSync(hubDir, { withFileTypes: true })) {
+        if (ent.isDirectory()) hubs.add(ent.name);
+      }
+    } catch {
+      // ignore unreadable directory
+    }
+  }
+
+  const deployConfig = readJsonSafe(path.join(repoDir, 'site', 'deploy.config.json'));
+  const rulebookMeta = deployConfig?.['rulebook'];
+  if (rulebookMeta && typeof rulebookMeta === 'object' && typeof (rulebookMeta as Record<string, unknown>)['hub'] === 'string') {
+    hubs.add(String((rulebookMeta as Record<string, unknown>)['hub']));
+  }
+
+  return [...hubs].sort();
+}
+
+function probeGitTouchedPaths(repoDir: string, timeoutMs = 600): string[] {
+  try {
+    const out = execFileSync('git', ['status', '--porcelain=v1'], {
+      cwd: repoDir,
+      encoding: 'utf8',
+      timeout: timeoutMs,
+      stdio: ['ignore', 'pipe', 'ignore'],
+    });
+    const paths: string[] = [];
+    for (const line of out.split(/\r?\n/)) {
+      if (line.length < 4) continue;
+      const rawPath = line.slice(3).trim();
+      const arrowIdx = rawPath.indexOf(' -> ');
+      const cleaned = (arrowIdx >= 0 ? rawPath.slice(arrowIdx + 4) : rawPath).replace(/^"|"$/g, '');
+      if (cleaned) paths.push(cleaned);
+    }
+    return paths.slice(0, 60);
+  } catch {
+    return [];
+  }
+}
+
+export interface ProbeWorkspaceOptions {
+  readonly includeGitStatus?: boolean | undefined;
+  readonly extraTouchedPaths?: readonly string[] | undefined;
+}
+
+export function probeWorkspace(repoDir: string, options: ProbeWorkspaceOptions = {}): WorkspaceSnapshot {
+  const absDir = path.resolve(repoDir);
+  const rootPkg = readJsonSafe(path.join(absDir, 'package.json'));
+  const sitePkg = readJsonSafe(path.join(absDir, 'site', 'package.json'));
+
+  const dependencies = [...new Set([...collectDependencies(rootPkg), ...collectDependencies(sitePkg)])].sort();
+  const gitPaths = options.includeGitStatus === false ? [] : probeGitTouchedPaths(absDir);
+  const touchedPaths = [...new Set([...(options.extraTouchedPaths ?? []), ...gitPaths])];
+
+  const hasHelmsUi = dependencies.includes('@ryanhelms/ui');
+  const hasHelmsTokens = dependencies.includes('@ryanhelms/tokens');
+  const hasHelmsDocs = dependencies.includes('@ryanhelms/docs');
+
+  return {
+    repoName: typeof rootPkg?.['name'] === 'string' ? rootPkg['name'] : path.basename(absDir),
+    hasPackageJson: rootPkg !== null,
+    hasTsConfig:
+      fs.existsSync(path.join(absDir, 'tsconfig.json')) ||
+      fs.existsSync(path.join(absDir, 'site', 'tsconfig.json')),
+    hasVendorJson: fs.existsSync(path.join(absDir, 'vendor.json')),
+    hasSiteDir: fs.existsSync(path.join(absDir, 'site')),
+    hasDocsDir: fs.existsSync(path.join(absDir, 'docs')),
+    hasRulesDir: fs.existsSync(path.join(absDir, '.rules')),
+    hasDesignMd:
+      fs.existsSync(path.join(absDir, 'DESIGN.md')) || fs.existsSync(path.join(absDir, 'design.md')),
+    hasHelmsUi,
+    hasHelmsTokens,
+    hasHelmsDocs,
+    hasPreCommitHook: fs.existsSync(path.join(absDir, '.githooks', 'pre-commit')),
+    subscribedHubs: collectSubscribedHubs(absDir),
+    touchedPaths,
+    dependencies,
+  };
+}

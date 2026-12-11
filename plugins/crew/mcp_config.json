@@ -1,0 +1,11 @@
+{
+  "mcpServers": {
+    "crew": {
+      "command": "node",
+      "args": [
+        "${PLUGIN_ROOT}/scripts/crew.mts",
+        "mcp"
+      ]
+    }
+  }
+}
