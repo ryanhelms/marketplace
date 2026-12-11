@@ -34,7 +34,7 @@ log. Tell the person which tool is unavailable.
 ## Find the write root, and say it before writing
 
 1. `MCP_APPS_KB_WRITE_ROOT` is set: writes go there. It should be the `knowledge/` folder
-   of a branch or worktree of the marketplace-source repository: `plugins/mcp-app-developer/knowledge/`.
+   of a branch or worktree of the ryanhelms/mcp-app-developer repository: `knowledge/`.
 2. Otherwise: writes go to the overlay, `~/.config/mcp-app-developer/kb/`. Reads merge overlay
    concepts and mark them "local".
 3. **Never** `${CLAUDE_PLUGIN_ROOT}`. The installed copy is replaced on every update, and the
@@ -63,8 +63,8 @@ reports. A path inside the installed plugin is a defect: stop and report it.
    - that you checked the existing sources first, and which older versions of it are already
      sources;
    - the `log.md` entry and the `kb_check` result;
-   - how it ships: a branch or worktree of the marketplace-source repository, with
-     `MCP_APPS_KB_WRITE_ROOT` set to its `plugins/mcp-app-developer/knowledge/` folder, then `kb_promote` and a pull
+   - how it ships: a branch or worktree of the ryanhelms/mcp-app-developer repository, with
+     `MCP_APPS_KB_WRITE_ROOT` set to its `knowledge/` folder, then `kb_promote` and a pull
      request. Do not run that unless asked.
 
 ## Write or edit a concept
@@ -99,8 +99,8 @@ It exits 0 with no errors, 1 with at least one, and 2 when the path is not a dir
 
 ## Promote overlay concepts
 
-1. Take a branch or worktree of the marketplace-source repository. Set
-   `MCP_APPS_KB_WRITE_ROOT` to its `plugins/mcp-app-developer/knowledge/` folder.
+1. Take a branch or worktree of the ryanhelms/mcp-app-developer repository. Set
+   `MCP_APPS_KB_WRITE_ROOT` to its `knowledge/` folder.
 2. `kb_promote(ids)` copies the named overlay concepts there. Name each ID; never promote all.
 3. In the worktree, run the okf-check above and `npm test`, then commit on a branch and open a PR
    to the repository. Ask the PR's checks for failing rows directly.
