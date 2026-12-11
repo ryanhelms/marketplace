@@ -1,6 +1,6 @@
 {
   "name": "northstar",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
   "type": "module",
   "description": "Autonomous tri-agent (Antigravity, Claude Code, Codex) roadmap and trajectory system backed by GitHub Wikis, Issues, Discussions, Milestones, Projects v2, and an event-driven EIP webhook router.",
@@ -19,6 +19,8 @@
     "setup:github": "node site/scripts/setup-github-deploy.mjs --site-dir site",
     "site:dev": "npm --prefix site run dev",
     "site:build": "npm --prefix site run build",
-    "site:test": "npm --prefix site run typecheck && npm --prefix site test && npm --prefix site run build"
+    "site:test": "npm --prefix site run typecheck && npm --prefix site test && npm --prefix site run build",
+    "worker:test": "npm --prefix worker run types && npm --prefix worker run typecheck && npm --prefix worker test",
+    "package:extension": "node scripts/package-extension.mts"
   }
 }

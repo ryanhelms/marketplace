@@ -162,25 +162,41 @@ export function defaultWikiCacheDir(repo: string): string {
 
 /** EIP Channel Adapter for GitHub Wiki (.wiki.git). */
 export class GitHubWikiChannelAdapter {
-  cloneOrRefresh(repo: string, wikiDir = defaultWikiCacheDir(repo)) {
+  cloneOrRefresh(repo: string, wikiDir = defaultWikiCacheDir(repo), options: { readonly hasWikiEnabled?: boolean | undefined } = {}) {
     const wikiUrl = `https://github.com/${repo}.wiki.git`;
+    if (options.hasWikiEnabled === false) {
+      return {
+        ok: true as const,
+        wikiInitialized: false as const,
+        wikiStateReason: 'wiki-disabled' as const,
+        wikiDir,
+        wikiUrl,
+        message: `GitHub Wiki is disabled on ${repo}. Enable it via "gh repo edit ${repo} --enable-wiki" and create the first page at https://github.com/${repo}/wiki.`,
+      };
+    }
     if (fs.existsSync(path.join(wikiDir, '.git'))) {
       const pull = runExec('git', ['pull', '--ff-only'], { cwd: wikiDir, allowFail: true });
-      if (pull.ok) return { ok: true as const, wikiInitialized: true as const, wikiDir, wikiUrl, message: null };
+      if (pull.ok) {
+        return { ok: true as const, wikiInitialized: true as const, wikiStateReason: 'ready' as const, wikiDir, wikiUrl, message: null };
+      }
       fs.rmSync(wikiDir, { recursive: true, force: true });
     }
     fs.mkdirSync(path.dirname(wikiDir), { recursive: true });
     const clone = runExec('git', ['clone', wikiUrl, wikiDir], { allowFail: true });
     if (!clone.ok) {
+      const isNotFound = /repository not found|not found/i.test(clone.stderr);
       return {
         ok: true as const,
         wikiInitialized: false as const,
+        wikiStateReason: isNotFound ? ('wiki-uninitialized' as const) : ('clone-error' as const),
         wikiDir,
         wikiUrl,
-        message: `GitHub Wiki for ${repo} is not initialized yet. Open https://github.com/${repo}/wiki and click "Create the first page" once, then re-run Northstar.`,
+        message: isNotFound
+          ? `GitHub Wiki for ${repo} is not initialized yet. Open https://github.com/${repo}/wiki and click "Create the first page" once, then re-run Northstar.`
+          : `Failed to clone ${wikiUrl}: ${clone.stderr}`,
       };
     }
-    return { ok: true as const, wikiInitialized: true as const, wikiDir, wikiUrl, message: null };
+    return { ok: true as const, wikiInitialized: true as const, wikiStateReason: 'ready' as const, wikiDir, wikiUrl, message: null };
   }
 
   readPages(wikiDir: string): Partial<Record<keyof typeof STANDARD_WIKI_FILES, string>> {
@@ -705,7 +721,10 @@ export class NorthstarRuntimeFacade {
           if (created.ok && numMatch && numMatch[1]) {
             const num = Number.parseInt(numMatch[1], 10);
             if (step) step.github.issue = num;
-            issueActions.push({ action: 'created-issue', id: cmd.stepId, issue: num, url: created.stdout });
+            if (cmd.closeAsCompleted) {
+              runExec('gh', ['issue', 'close', String(num), '--repo', info.repo, '--reason', 'completed'], { allowFail: true });
+            }
+            issueActions.push({ action: 'created-issue', id: cmd.stepId, issue: num, url: created.stdout, closed: cmd.closeAsCompleted });
           } else {
             issueActions.push({ action: 'issue-create-error', id: cmd.stepId, error: created.stderr || created.stdout });
           }
