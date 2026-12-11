@@ -47,6 +47,11 @@
       "name": "northstar",
       "source": "./plugins/northstar",
       "description": "Autonomous tri-agent (Antigravity, Claude Code, Codex) roadmap and trajectory system backed by GitHub Wikis, Issues, Discussions, Milestones, and Projects v2."
+    },
+    {
+      "name": "harness-detection",
+      "source": "./plugins/harness-detection",
+      "description": "Real-time coding-agent harness discovery, self-evolving 16-harness catalog, live file watchers, atomic ~/.config/harness-detection/ registry, subscriber push triggers, and interactive fleet adoption wizard."
     }
   ]
 }
