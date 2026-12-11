@@ -42,6 +42,11 @@
       "name": "plugin-forge",
       "source": "./plugins/plugin-forge",
       "description": "End-to-end plugin development and deployment toolkit for ryanhelms/marketplace: scaffold multi-harness plugins (Claude Code, Codex, Antigravity), add versioned React+Vite Cloudflare static websites built on @ryanhelms/tokens and @ryanhelms/ui, sync shared rules from ryanhelms/plugin-rulebook-hub, bump versions in lockstep, audit readiness, and automate marketplace + Cloudflare deploys on push to main."
+    },
+    {
+      "name": "northstar",
+      "source": "./plugins/northstar",
+      "description": "Autonomous tri-agent (Antigravity, Claude Code, Codex) roadmap and trajectory system backed by GitHub Wikis, Issues, Discussions, Milestones, and Projects v2."
     }
   ]
 }
