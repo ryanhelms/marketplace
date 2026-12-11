@@ -19,6 +19,10 @@ export const HARNESS_DISCOVERY_CONTRACT_RANGE = '^1.0.0';
 export const POLICY_GUARD_CONTRACT = 'policy-guard@1';
 export const POLICY_GUARD_CONTRACT_VERSION = '1.0.0';
 export const POLICY_GUARD_CONTRACT_RANGE = '^1.0.0';
+export const RULEBOOK_ENGINE_CONTRACT = 'rulebook-engine@0.1';
+export const RULEBOOK_ENGINE_CONTRACT_VERSION = '0.1.0';
+export const CONTEXT_PROVIDER_CONTRACT = 'context-provider@1';
+export const CONTEXT_PROVIDER_CONTRACT_VERSION = '1.0.0';
 const BIND_ENV_VAR = 'HARNESS_SPI_BIND_HARNESS_DISCOVERY_V1';
 const POLICY_GUARD_BIND_ENV_VAR = 'HARNESS_SPI_BIND_POLICY_GUARD_V1';
 const DECISION_RANK = Object.freeze({ allow: 0, ask: 1, deny: 2 });
@@ -457,7 +461,7 @@ export function detectActiveHarnesses({ scope = 'global', repoRoot = null, env =
     const harnessesMap = invoked.result.harnesses || {};
     for (const id of invoked.result.detectedIds || []) {
       const h = harnessesMap[id];
-      const adapter = h?.rulebookAdapter || h?.adapter || id;
+      const adapter = h?.adapter || h?.rulebookAdapter || id;
       if (VALID_HARNESSES.includes(adapter)) detected.add(adapter);
     }
   } else {
@@ -525,8 +529,90 @@ export function explainHarnessDiscovery({ env = process.env, workspaceRoot = nul
   };
 }
 
+export function checkSpiRegistrationIsolation(env = process.env) {
+  if (env.RULEBOOK_FORCE_SPI_REGISTER === '1') {
+    return { isolated: false, reason: null };
+  }
+  const hasCustomSpiHome = Boolean(env.HARNESS_SPI_HOME && String(env.HARNESS_SPI_HOME).trim());
+  if (hasCustomSpiHome) {
+    return { isolated: false, reason: null };
+  }
+
+  const realHome = path.resolve(os.homedir());
+  const realRulebookHome = path.join(realHome, '.config', 'rulebook');
+  const realSpiHome = path.join(realHome, '.config', 'harness-spi');
+  const targetSpiHome = resolveSpiHome(env);
+
+  const rawRbHome = env.RULEBOOK_HOME ? String(env.RULEBOOK_HOME).trim() : '';
+  if (rawRbHome && path.resolve(rawRbHome) !== realRulebookHome) {
+    return { isolated: true, reason: 'isolated-rulebook-home-without-spi-home' };
+  }
+
+  const rawHome = env.HOME ? String(env.HOME).trim() : '';
+  const rawUserProfile = env.USERPROFILE ? String(env.USERPROFILE).trim() : '';
+  const effectiveEnvHome = rawHome || rawUserProfile;
+  if (effectiveEnvHome && path.resolve(effectiveEnvHome) !== realHome && targetSpiHome === realSpiHome) {
+    return { isolated: true, reason: 'isolated-home-resolving-to-global-spi-home' };
+  }
+
+  return { isolated: false, reason: null };
+}
+
+function registerExecProviderDescriptor({
+  contract,
+  contractVersion,
+  id,
+  name,
+  priority = 100,
+  stage = 'default',
+  features,
+  scriptRelPath,
+  timeoutMs = 5000,
+  env = process.env,
+  enabled = true,
+} = {}) {
+  const isolation = checkSpiRegistrationIsolation(env);
+  if (isolation.isolated) {
+    return { ok: true, skipped: true, reason: isolation.reason };
+  }
+  const file = path.join(spiContractDir(contract, env), 'providers', `${id}.json`);
+  const scriptPath = path.join(RULEBOOK_PLUGIN_ROOT, ...scriptRelPath);
+  const descriptor = {
+    spiVersion: SPI_VERSION,
+    contract,
+    contractVersion,
+    id,
+    name,
+    version: RULEBOOK_PKG.version,
+    enabled: Boolean(enabled),
+    priority,
+    stage,
+    features,
+    transport: 'exec',
+    exec: {
+      command: process.execPath,
+      args: [scriptPath],
+      timeoutMs,
+    },
+    health: {
+      mode: 'file-exists',
+      path: scriptPath,
+    },
+    metadata: {
+      registeredBy: `ryanhelms/rulebook@${RULEBOOK_PKG.version}`,
+      registeredAt: new Date().toISOString(),
+    },
+  };
+  writeJsonAtomic(file, descriptor);
+  return { ok: true, file, descriptor };
+}
+
 // Register Rulebook's event subscription directly under the neutral contract directory (provider-independent!).
 export function registerDiscoverySubscription({ env = process.env, enabled = true } = {}) {
+  const isolation = checkSpiRegistrationIsolation(env);
+  if (isolation.isolated) {
+    return { ok: true, skipped: true, reason: isolation.reason };
+  }
   const subFile = path.join(spiContractDir(HARNESS_DISCOVERY_CONTRACT, env), 'subscriptions', 'rulebook.json');
   const entryScript = path.join(RULEBOOK_PLUGIN_ROOT, 'scripts', 'rulebook.mjs');
   const payload = {
@@ -557,6 +643,7 @@ export function registerDiscoverySubscription({ env = process.env, enabled = tru
 // Write a contract-scoped echo-loop suppression token BEFORE Rulebook projects native harness files.
 export function writeDiscoverySuppression(paths = [], { ttlMs = 3500, env = process.env } = {}) {
   try {
+    if (checkSpiRegistrationIsolation(env).isolated) return false;
     const file = path.join(spiContractDir(HARNESS_DISCOVERY_CONTRACT, env), 'suppressions', 'rulebook.json');
     const now = Date.now();
     const payload = {
@@ -577,36 +664,53 @@ export function writeDiscoverySuppression(paths = [], { ttlMs = 3500, env = proc
 
 // Register Rulebook itself as a policy-guard@1 SPI pipeline provider so sibling plugins/hooks can compose it!
 export function registerPolicyGuardProvider({ env = process.env, enabled = true } = {}) {
-  const file = path.join(spiContractDir(POLICY_GUARD_CONTRACT, env), 'providers', 'rulebook-execpolicy.json');
-  const guardScript = path.join(RULEBOOK_PLUGIN_ROOT, 'scripts', 'spi-policy-guard.mjs');
-  const descriptor = {
-    spiVersion: SPI_VERSION,
+  return registerExecProviderDescriptor({
     contract: POLICY_GUARD_CONTRACT,
     contractVersion: POLICY_GUARD_CONTRACT_VERSION,
     id: 'rulebook-execpolicy',
     name: 'Rulebook Canonical Policy Guard',
-    version: RULEBOOK_PKG.version,
-    enabled: Boolean(enabled),
     priority: 100,
     stage: 'policy',
     features: ['evaluate-command', 'evaluate-network', 'compound-shell'],
-    transport: 'exec',
-    exec: {
-      command: process.execPath,
-      args: [guardScript],
-      timeoutMs: 2500,
-    },
-    health: {
-      mode: 'file-exists',
-      path: guardScript,
-    },
-    metadata: {
-      registeredBy: `ryanhelms/rulebook@${RULEBOOK_PKG.version}`,
-      registeredAt: new Date().toISOString(),
-    },
-  };
-  writeJsonAtomic(file, descriptor);
-  return { ok: true, file, descriptor };
+    scriptRelPath: ['scripts', 'spi-policy-guard.mjs'],
+    timeoutMs: 2500,
+    env,
+    enabled,
+  });
+}
+
+// Register Rulebook as the canonical rulebook-engine@0.1 SPI provider.
+export function registerRulebookEngineProvider({ env = process.env, enabled = true } = {}) {
+  return registerExecProviderDescriptor({
+    contract: RULEBOOK_ENGINE_CONTRACT,
+    contractVersion: RULEBOOK_ENGINE_CONTRACT_VERSION,
+    id: 'rulebook',
+    name: 'Rulebook Canonical Engine',
+    priority: 100,
+    stage: 'default',
+    features: ['status', 'effective-rules', 'sync', 'subscribe', 'explain'],
+    scriptRelPath: ['scripts', 'spi-provider.mjs'],
+    timeoutMs: 10000,
+    env,
+    enabled,
+  });
+}
+
+// Register Rulebook as a context-provider@1 SPI collection contributor.
+export function registerContextProvider({ env = process.env, enabled = true } = {}) {
+  return registerExecProviderDescriptor({
+    contract: CONTEXT_PROVIDER_CONTRACT,
+    contractVersion: CONTEXT_PROVIDER_CONTRACT_VERSION,
+    id: 'rulebook',
+    name: 'Rulebook Effective Rules Context',
+    priority: 85,
+    stage: 'default',
+    features: ['collect', 'budget-aware'],
+    scriptRelPath: ['scripts', 'spi-provider.mjs'],
+    timeoutMs: 3000,
+    env,
+    enabled,
+  });
 }
 
 function normalizeWirePolicyDecision(raw) {

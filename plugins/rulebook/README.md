@@ -4,7 +4,7 @@ A zero-dependency cross-harness rules, execution policy, and provider reference 
 
 **Documentation:** [rulebook.helms.ai/docs](https://rulebook.helms.ai/docs) · [Knowledge Graph](https://rulebook.helms.ai/docs/graph) · [`/llms.txt`](https://rulebook.helms.ai/llms.txt)
 
-Author repository rules and command execution policies once in `.rules/` (project scope) or `~/.config/rulebook/rules/` (global scope), automatically and idempotently absorb existing per-harness files (`CLAUDE.md`, `AGENTS.md`, `GEMINI.md`, `.cursor/rules/`, `.codex/rules/*.rules`, and more) with timestamped backups, optionally share rules across **1-to-many inheriting hubs**, and integrate cleanly over the open **[Harness SPI](https://harness-spi.helms.ai)** IoC service registry (`harness-discovery@1` consumer + `policy-guard@1` provider).
+Author repository rules and command execution policies once in `.rules/` (project scope) or `~/.config/rulebook/rules/` (global scope), automatically and idempotently absorb existing per-harness files (`CLAUDE.md`, `AGENTS.md`, `GEMINI.md`, `.cursor/rules/`, `.codex/rules/*.rules`, and more) with timestamped backups, optionally share rules across **1-to-many inheriting hubs**, and integrate cleanly over the open **[Harness SPI](https://harness-spi.helms.ai)** IoC service registry (`harness-discovery@1` consumer + `policy-guard@1`, `rulebook-engine@0.1`, and `context-provider@1` provider).
 
 ## Why `.rules/` + Compiled Projections?
 
@@ -25,7 +25,7 @@ Because no harness auto-scans `.rules/` or `~/.config/rulebook/rules/`, rulebook
 ## Idempotent Bootstrap, Absorption & Harness SPI IoC (v0.4)
 
 - **Idempotent `bootstrap` / `adopt` / `absorb` / `restore`**: Safe to re-run manually or via session hooks (`hooks.json`). Always takes a timestamped backup under `~/.config/rulebook/backups/` before modifying any existing harness instruction or Starlark policy file; re-running when already converged is a zero-diff no-op.
-- **Zero-Coupling Harness SPI Integration**: Consumes `harness-discovery@1` via 6-tier DI precedence (`~/.config/harness-spi/` with built-in zero-dependency fallback when no external provider is installed), subscribes to contract-scoped CloudEvents with self-echo suppression, and registers itself as a `policy-guard@1` provider (`capabilities.json`). Inspect active bindings anytime with `node scripts/rulebook.mjs providers`.
+- **Zero-Coupling Harness SPI Integration**: Consumes `harness-discovery@1` via 6-tier DI precedence (`~/.config/harness-spi/` with built-in zero-dependency fallback when no external provider is installed), subscribes to contract-scoped CloudEvents with self-echo suppression, and registers itself as `policy-guard@1`, `rulebook-engine@0.1`, and `context-provider@1` providers (`capabilities.json`). Inspect active bindings anytime with `node scripts/rulebook.mjs providers`.
 
 ## Optional Multi-Hub Layering & Hub Inheritance (Config v3)
 

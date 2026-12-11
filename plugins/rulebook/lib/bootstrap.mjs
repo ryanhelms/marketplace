@@ -11,8 +11,10 @@ import {
 } from './config.mjs';
 import {
   detectActiveHarnesses,
+  registerContextProvider,
   registerDiscoverySubscription,
   registerPolicyGuardProvider,
+  registerRulebookEngineProvider,
 } from './spi-port.mjs';
 
 function extractOriginOrg(repoRoot) {
@@ -127,10 +129,12 @@ export function bootstrapRulebook({
 
     if (!dryRun) {
       subscriberResult = registerDiscoverySubscription({ env });
-      try {
-        registerPolicyGuardProvider({ env });
-      } catch {
-        // non-fatal if SPI home is read-only
+      for (const registerFn of [registerPolicyGuardProvider, registerRulebookEngineProvider, registerContextProvider]) {
+        try {
+          registerFn({ env });
+        } catch {
+          // non-fatal if SPI home is read-only
+        }
       }
     }
   }
