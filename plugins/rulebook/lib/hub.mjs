@@ -20,7 +20,26 @@ import { analyzeClaudePaths } from './globs.mjs';
 import { applySync, planProjections, removeEmptyParentDirs } from './compiler.mjs';
 import { planGlobalProjections, syncGlobal } from './global.mjs';
 import { detectActiveHarnesses } from './spi-port.mjs';
-import { readLastNotice } from './adopt.mjs';
+import { createBackupSnapshot, readLastNotice } from './adopt.mjs';
+import {
+  POLICY_SCHEMA_VERSION,
+  loadCanonicalPolicies,
+  normalizeDecision,
+  removePolicy,
+  validatePolicyDocument,
+} from './policy.mjs';
+import { loadMachineRegistry, recordHub, recordWorkspace, saveMachineRegistry } from './registry.mjs';
+import {
+  buildVirtualHubSnapshot,
+  getSnapshotByVirtualUri,
+  isStreamableRemote,
+  listSupportedTransports,
+  parseHubLocator,
+  pushHubChangesSync,
+  streamHubSnapshotSync,
+} from './transports/index.mjs';
+
+export { listSupportedTransports, parseHubLocator };
 import {
   CONFIG_VERSION,
   HUB_LOCK_VERSION,
@@ -59,6 +78,32 @@ const PLUGIN_ROOT = path.resolve(fileURLToPath(new URL('..', import.meta.url)));
 
 function sha256(content) {
   return crypto.createHash('sha256').update(content, 'utf8').digest('hex');
+}
+
+function normalizeBodyForComparison(text) {
+  return String(text || '')
+    .replace(/^\uFEFF/, '')
+    .replace(/\r\n/g, '\n')
+    .replace(/[ \t]+$/gm, '')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+}
+
+function collectGlobalLockedBodyHashes(env = process.env) {
+  const hashes = new Set();
+  try {
+    const gLoaded = loadGlobalConfig(env);
+    if (!gLoaded.config.global?.installed || gLoaded.needsMigration) return hashes;
+    const gPlan = planGlobalProjections(env);
+    for (const r of gPlan.validRules || []) {
+      if (r.locked === true && r.body) {
+        hashes.add(sha256(normalizeBodyForComparison(r.body)));
+      }
+    }
+  } catch {
+    // non-fatal fallback
+  }
+  return hashes;
 }
 
 function isAbsoluteOrHomePath(p) {
@@ -201,8 +246,8 @@ export function loadHubManifest(hubDir) {
   }
 }
 
-function writeHubManifest(hubDir, manifest) {
-  const clean = {
+function formatHubManifestObject(manifest) {
+  return {
     version: HUB_MANIFEST_VERSION,
     name: manifest.name,
     description: manifest.description || '',
@@ -213,8 +258,77 @@ function writeHubManifest(hubDir, manifest) {
     requiredPacks: Array.isArray(manifest.requiredPacks) ? [...new Set(manifest.requiredPacks)] : [],
     extends: (manifest.extends || []).map(serializeExtendEntry),
   };
+}
+
+function writeHubManifest(hubDir, manifest) {
+  const clean = formatHubManifestObject(manifest);
   fs.writeFileSync(path.join(path.resolve(hubDir), HUB_MANIFEST_FILE), `${JSON.stringify(clean, null, 2)}\n`, 'utf8');
   return clean;
+}
+
+function openHubTarget(target, { fetch = false, env = process.env } = {}) {
+  if (typeof target === 'string' && target.startsWith('stream://')) {
+    const entry = getSnapshotByVirtualUri(target);
+    if (!entry) {
+      return { ok: false, error: `Streamed hub snapshot "${target}" expired or was not found` };
+    }
+    const snap = entry.snapshot;
+    return {
+      ok: true,
+      kind: 'stream',
+      hubDir: snap.virtualUri,
+      transport: snap.transport,
+      remote: snap.remote,
+      commit: snap.revision,
+      manifest: snap.manifest,
+      rules: snap.rules,
+      policies: snap.policies,
+      packsMap: snap.packsMap,
+      snapshot: snap,
+      locator: entry.locator,
+    };
+  }
+  if (typeof target === 'string' && isStreamableRemote(target, { env })) {
+    try {
+      const locator = parseHubLocator(target, { env });
+      const snap = streamHubSnapshotSync(locator, { fetch, env });
+      return {
+        ok: true,
+        kind: 'stream',
+        hubDir: snap.virtualUri,
+        transport: snap.transport,
+        remote: snap.remote,
+        commit: snap.revision,
+        manifest: snap.manifest,
+        rules: snap.rules,
+        policies: snap.policies,
+        packsMap: snap.packsMap,
+        snapshot: snap,
+        locator,
+      };
+    } catch (err) {
+      return { ok: false, error: err instanceof Error ? err.message : String(err) };
+    }
+  }
+  const absHub = path.resolve(String(target));
+  const manifest = loadHubManifest(absHub);
+  if (!manifest) {
+    return { ok: false, error: `${absHub} is not an initialized rulebook hub (${HUB_MANIFEST_FILE} missing)` };
+  }
+  return {
+    ok: true,
+    kind: 'local',
+    hubDir: absHub,
+    transport: 'local',
+    remote: tryGit(absHub, ['remote', 'get-url', 'origin'], env),
+    commit: tryGit(absHub, ['rev-parse', 'HEAD'], env),
+    manifest,
+    rules: loadCanonicalRulesFromDir(path.join(absHub, 'rules'), 'rules'),
+    policies: loadHubPoliciesFromDir(absHub),
+    packsMap: loadRawPacks(absHub),
+    snapshot: null,
+    locator: null,
+  };
 }
 
 function loadRawPacks(hubDir) {
@@ -233,9 +347,135 @@ function loadRawPacks(hubDir) {
       description: String(parsed.description || ''),
       extends: Array.isArray(parsed.extends) ? parsed.extends.map(String) : [],
       rules: Array.isArray(parsed.rules) ? parsed.rules.map((r) => toPosix(String(r)).replace(/^rules\//, '')) : [],
+      policies: Array.isArray(parsed.policies)
+        ? parsed.policies.map((p) => {
+            const clean = toPosix(String(p)).replace(/^policies\//, '');
+            return clean.endsWith('.json') ? clean : `${clean}.json`;
+          })
+        : [],
     });
   }
   return packs;
+}
+
+function loadHubPoliciesFromDir(hubDir) {
+  const polDir = path.join(path.resolve(hubDir), 'policies');
+  if (!fs.existsSync(polDir)) return [];
+  const entries = fs.readdirSync(polDir, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name));
+  const out = [];
+  for (const ent of entries) {
+    if (!ent.isFile() || !ent.name.toLowerCase().endsWith('.json')) continue;
+    const abs = path.join(polDir, ent.name);
+    const raw = fs.readFileSync(abs, 'utf8');
+    try {
+      const parsed = JSON.parse(raw);
+      const check = validatePolicyDocument(parsed, `policies/${ent.name}`);
+      out.push({
+        relPath: ent.name,
+        sourcePath: `policies/${ent.name}`,
+        absPath: abs,
+        id: parsed.id || ent.name.replace(/\.json$/i, ''),
+        description: String(parsed.description || ''),
+        locked: parsed.locked === true,
+        harnesses: Array.isArray(parsed.harnesses) ? parsed.harnesses : null,
+        rules: Array.isArray(parsed.rules) ? parsed.rules : [],
+        raw,
+        bytes: Buffer.byteLength(raw, 'utf8'),
+        valid: check.ok,
+        errors: check.errors,
+      });
+    } catch (err) {
+      out.push({
+        relPath: ent.name,
+        sourcePath: `policies/${ent.name}`,
+        absPath: abs,
+        id: ent.name.replace(/\.json$/i, ''),
+        description: '',
+        locked: false,
+        harnesses: null,
+        rules: [],
+        raw,
+        bytes: Buffer.byteLength(raw, 'utf8'),
+        valid: false,
+        errors: [`Failed to parse policies/${ent.name}: ${err.message}`],
+      });
+    }
+  }
+  return out;
+}
+
+export function resolvePackPolicies(packsMap, packName, stack = []) {
+  if (stack.includes(packName)) {
+    throw new Error(`Circular pack inheritance detected: ${[...stack, packName].join(' -> ')}`);
+  }
+  const pack = packsMap.get(packName);
+  if (!pack) throw new Error(`Unknown hub pack "${packName}"`);
+  const resolved = [];
+  const seen = new Set();
+  for (const parent of pack.extends) {
+    if (parent.includes(':')) continue;
+    for (const p of resolvePackPolicies(packsMap, parent, [...stack, packName])) {
+      if (!seen.has(p)) {
+        seen.add(p);
+        resolved.push(p);
+      }
+    }
+  }
+  for (const p of pack.policies || []) {
+    const clean = toPosix(p).replace(/^policies\//, '');
+    const norm = clean.endsWith('.json') ? clean : `${clean}.json`;
+    if (!seen.has(norm)) {
+      seen.add(norm);
+      resolved.push(norm);
+    }
+  }
+  return resolved;
+}
+
+export function resolvePackPoliciesAcrossGraph(nodesMap, hubName, packName, stack = []) {
+  const key = `${hubName}:${packName}`;
+  if (stack.includes(key)) {
+    throw new Error(`Circular pack inheritance detected: ${[...stack, key].join(' -> ')}`);
+  }
+  const node = nodesMap.get(hubName);
+  if (!node) throw new Error(`Unknown hub "${hubName}" referenced by pack "${packName}"`);
+  const pack = node.packsMap.get(packName);
+  if (!pack) throw new Error(`Unknown hub pack "${packName}" in hub "${hubName}"`);
+
+  const resolved = [];
+  const seen = new Set();
+  const pushPol = (originHub, relPath) => {
+    const k = `${originHub}::${relPath}`;
+    if (!seen.has(k)) {
+      seen.add(k);
+      resolved.push({ hubName: originHub, relPath });
+    }
+  };
+
+  for (const parentRef of pack.extends) {
+    const colon = parentRef.indexOf(':');
+    if (colon > 0) {
+      const targetHub = sanitizeHubName(parentRef.slice(0, colon));
+      const targetPack = parentRef.slice(colon + 1).trim();
+      if (!nodesMap.has(targetHub)) {
+        throw new Error(
+          `Pack "${packName}" in hub "${hubName}" extends "${parentRef}", but hub "${targetHub}" is not declared in "${hubName}"'s extends (or subscribed hubs)`,
+        );
+      }
+      for (const item of resolvePackPoliciesAcrossGraph(nodesMap, targetHub, targetPack, [...stack, key])) {
+        pushPol(item.hubName, item.relPath);
+      }
+    } else {
+      for (const item of resolvePackPoliciesAcrossGraph(nodesMap, hubName, parentRef, [...stack, key])) {
+        pushPol(item.hubName, item.relPath);
+      }
+    }
+  }
+  for (const p of pack.policies || []) {
+    const clean = toPosix(p).replace(/^policies\//, '');
+    pushPol(hubName, clean.endsWith('.json') ? clean : `${clean}.json`);
+  }
+  return resolved;
 }
 
 // Intra-hub pack resolver (supports single-hub catalog inspection when no cross-hub refs exist).
@@ -324,20 +564,23 @@ export function resolvePackRulesAcrossGraph(nodesMap, hubName, packName, stack =
   return resolved;
 }
 
-function renderHubReadme(manifest, packsMap, rules) {
+function renderHubReadme(manifest, packsMap, rules, policies = []) {
   const extendsList = manifest.extends || [];
   const requiredPacks = manifest.requiredPacks || [];
 
   const packLines = [...packsMap.values()].map((p) => {
     let count = p.rules.length;
+    let polCount = (p.policies || []).length;
     try {
       count = resolvePackRules(packsMap, p.name).length;
+      polCount = resolvePackPolicies(packsMap, p.name).length;
     } catch {
       // Keep direct count on cycle
     }
     const ext = p.extends.length > 0 ? ` (extends: ${p.extends.join(', ')})` : '';
     const req = requiredPacks.includes(p.name) ? ' **[required]**' : '';
-    return `- **\`${p.name}\`**${req} — ${p.description || 'Rule pack'}${ext} (${count} local rules)`;
+    const polNote = polCount > 0 ? `, ${polCount} policies` : '';
+    return `- **\`${p.name}\`**${req} — ${p.description || 'Rule pack'}${ext} (${count} local rules${polNote})`;
   });
 
   const parentLines = extendsList.map((e) => {
@@ -377,6 +620,12 @@ function renderHubReadme(manifest, packsMap, rules) {
     lines.push('## Required Packs', '', `Always applied whenever this hub is used: ${requiredPacks.map((p) => `\`${p}\``).join(', ')}`, '');
   }
 
+  const policyRows = (policies || []).map((pol) => {
+    const flags = pol.locked ? 'locked' : '—';
+    const desc = String(pol.description || '').replace(/\|/g, '\\|');
+    return `| \`policies/${pol.relPath}\` | \`${pol.id}\` | ${pol.rules.length} | ${flags} | ${desc} |`;
+  });
+
   lines.push(
     '## Packs',
     '',
@@ -392,10 +641,21 @@ function renderHubReadme(manifest, packsMap, rules) {
         ]
       : ['_No rules stored yet._']),
     '',
-    '## Subscribe from a Project',
+    ...(policyRows.length > 0
+      ? [
+          '## Executable Policies Catalog',
+          '',
+          '| File | Policy ID | Rules | Lock | Description |',
+          '| :--- | :--- | :--- | :--- | :--- |',
+          ...policyRows,
+          '',
+        ]
+      : []),
+    '## Subscribe from a Project or Globally',
     '',
     '```bash',
-    `rulebook hub subscribe --hub ${manifest.name} --packs base`,
+    `rulebook hub subscribe --hub ${manifest.name} --packs ${(manifest.defaultPacks || ['base']).join(',')}`,
+    `rulebook hub subscribe --global --hub ${manifest.name} --packs ${(manifest.defaultPacks || ['base']).join(',')}`,
     '```',
     '',
   );
@@ -453,10 +713,12 @@ export function initHub(
 
   const rulesRoot = path.join(absHub, 'rules');
   const packsRoot = path.join(absHub, 'packs');
+  const policiesRoot = path.join(absHub, 'policies');
   fs.mkdirSync(path.join(rulesRoot, 'global'), { recursive: true });
   fs.mkdirSync(path.join(rulesRoot, 'stacks'), { recursive: true });
   fs.mkdirSync(path.join(rulesRoot, 'workflows'), { recursive: true });
   fs.mkdirSync(packsRoot, { recursive: true });
+  fs.mkdirSync(policiesRoot, { recursive: true });
 
   const touched = [HUB_MANIFEST_FILE, 'README.md'];
 
@@ -495,8 +757,9 @@ export function initHub(
   }
 
   const rules = loadCanonicalRulesFromDir(rulesRoot, 'rules');
+  const policies = loadHubPoliciesFromDir(absHub);
   const packsMap = loadRawPacks(absHub);
-  fs.writeFileSync(path.join(absHub, 'README.md'), renderHubReadme(manifest, packsMap, rules), 'utf8');
+  fs.writeFileSync(path.join(absHub, 'README.md'), renderHubReadme(manifest, packsMap, rules, policies), 'utf8');
 
   const commitResult = commit
     ? gitAutoCommit(absHub, touched, `feat(hub): initialize rulebook hub ${hubName}`, env)
@@ -515,6 +778,8 @@ export function initHub(
       setDefault,
       env,
     });
+  } else {
+    recordHub({ name: hubName, hubDir: absHub, remote: detectedRemote || null, env });
   }
 
   return {
@@ -548,11 +813,9 @@ export function configureHubInheritance(
     env = process.env,
   } = {},
 ) {
-  const absHub = path.resolve(hubDir);
-  const manifest = loadHubManifest(absHub);
-  if (!manifest) {
-    return { ok: false, error: `${absHub} is not an initialized rulebook hub (${HUB_MANIFEST_FILE} missing)` };
-  }
+  const opened = openHubTarget(hubDir, { env });
+  if (!opened.ok) return opened;
+  const manifest = opened.manifest;
 
   let nextExtends = [...(manifest.extends || [])];
   let nextRequiredPacks = [...(manifest.requiredPacks || [])];
@@ -601,6 +864,37 @@ export function configureHubInheritance(
     }
   }
 
+  if (opened.kind === 'stream') {
+    const clean = formatHubManifestObject({
+      ...manifest,
+      extends: nextExtends,
+      requiredPacks: nextRequiredPacks,
+    });
+    const nextReadme = renderHubReadme(clean, opened.packsMap, opened.rules, opened.policies);
+    const pushRes = pushHubChangesSync(
+      opened.locator,
+      {
+        upserts: {
+          [HUB_MANIFEST_FILE]: `${JSON.stringify(clean, null, 2)}\n`,
+          'README.md': nextReadme,
+        },
+        message: commitMessage || defaultCommitMsg,
+      },
+      { currentSnapshot: opened.snapshot, env },
+    );
+    if (!pushRes.ok) return pushRes;
+    return {
+      ok: true,
+      hubName: clean.name,
+      hubDir: opened.hubDir,
+      transport: opened.transport,
+      streamedWrite: true,
+      manifest: clean,
+      commit: { committed: true, commit: pushRes.revision, message: commitMessage || defaultCommitMsg, url: pushRes.url },
+    };
+  }
+
+  const absHub = opened.hubDir;
   const saved = writeHubManifest(absHub, {
     ...manifest,
     extends: nextExtends,
@@ -624,10 +918,371 @@ export function configureHubInheritance(
   };
 }
 
+/**
+ * Refactor a child hub repository to inherit shared rules and packs from a parent hub:
+ * - Configures `extends: [{ name: parentName, remote?, packs: [] }]` in child `rulebook-hub.json` (v2)
+ * - Deletes byte/semantically identical duplicate rules from `childHubDir/rules/` when covered by parent packs
+ * - Stamps `overrides: "<parentName>/<relPath>"` onto refined same-path rules in `childHubDir/rules/`
+ * - Rewires `childHubDir/packs/*.json` with `<parentName>:<pack>` extends so every pack resolves identically
+ * - Regenerates `README.md` and auto-commits locally (never auto-pushes).
+ */
+export function refactorHubInheritance({
+  childHubDir,
+  parentHubDir,
+  parentName = null,
+  parentRemote = null,
+  commit = true,
+  commitMessage = null,
+  dryRun = false,
+  env = process.env,
+}) {
+  const absChild = path.resolve(childHubDir);
+  const absParent = path.resolve(parentHubDir);
+  const childManifest = loadHubManifest(absChild);
+  const parentManifest = loadHubManifest(absParent);
+  if (!childManifest) {
+    return { ok: false, error: `Child hub "${absChild}" is missing ${HUB_MANIFEST_FILE}` };
+  }
+  if (!parentManifest) {
+    return { ok: false, error: `Parent hub "${absParent}" is missing ${HUB_MANIFEST_FILE}` };
+  }
+  const pName = sanitizeHubName(parentName || parentManifest.name);
+  if (pName === childManifest.name) {
+    return { ok: false, error: `Hub "${pName}" cannot extend itself` };
+  }
+
+  const parentRules = loadCanonicalRulesFromDir(path.join(absParent, 'rules'), 'rules');
+  const childRules = loadCanonicalRulesFromDir(path.join(absChild, 'rules'), 'rules');
+  const parentPacksMap = loadRawPacks(absParent);
+  const childPacksMap = loadRawPacks(absChild);
+
+  const parentByRel = new Map(parentRules.map((r) => [r.relPath, r]));
+  const identicalCandidates = new Set();
+  const overrideTargets = [];
+
+  for (const cRule of childRules) {
+    const pRule = parentByRel.get(cRule.relPath);
+    if (!pRule) continue;
+    const sameBody = normalizeBodyForComparison(cRule.body) === normalizeBodyForComparison(pRule.body);
+    const sameMode = cRule.frontmatter.mode === pRule.frontmatter.mode;
+    const pathsC = JSON.stringify([...(cRule.frontmatter.paths || [])].sort());
+    const pathsP = JSON.stringify([...(pRule.frontmatter.paths || [])].sort());
+    if (sameBody && sameMode && pathsC === pathsP) {
+      identicalCandidates.add(cRule.relPath);
+    } else if (!pRule.locked) {
+      overrideTargets.push(cRule);
+    }
+  }
+
+  // Precompute resolved rule sets for every pack before rewiring
+  const oldChildPackResolved = new Map();
+  for (const cPack of childPacksMap.values()) {
+    try {
+      oldChildPackResolved.set(cPack.name, new Set(resolvePackRules(childPacksMap, cPack.name)));
+    } catch {
+      oldChildPackResolved.set(cPack.name, new Set(cPack.rules));
+    }
+  }
+
+  const parentPackResolved = new Map();
+  for (const pPack of parentPacksMap.values()) {
+    try {
+      parentPackResolved.set(pPack.name, new Set(resolvePackRules(parentPacksMap, pPack.name)));
+    } catch {
+      parentPackResolved.set(pPack.name, new Set(pPack.rules));
+    }
+  }
+
+  // Plan pack rewrites ensuring 100% lossless rule coverage
+  const packUpdates = new Map(); // packName -> { extends: string[], rules: string[] }
+  const retainedIdenticalRules = new Set();
+
+  for (const cPack of childPacksMap.values()) {
+    const desiredSet = oldChildPackResolved.get(cPack.name) || new Set();
+    const directInherited = cPack.rules.filter((r) => identicalCandidates.has(r));
+
+    // Rules already covered by intra-hub child packs that `cPack` extends
+    const coveredByChildExtends = new Set();
+    for (const ext of cPack.extends) {
+      if (!ext.includes(':') && oldChildPackResolved.has(ext)) {
+        for (const r of oldChildPackResolved.get(ext)) coveredByChildExtends.add(r);
+      }
+    }
+
+    const uncoveredInherited = new Set(directInherited.filter((r) => !coveredByChildExtends.has(r)));
+    const addedParentExtends = [];
+
+    if (uncoveredInherited.size > 0 || (parentPackResolved.has(cPack.name) && [...(parentPackResolved.get(cPack.name) || [])].every((r) => desiredSet.has(r)))) {
+      // Eligible parent packs whose rules are strictly a subset of `cPack`'s desired rules
+      const eligibleParentPacks = [...parentPacksMap.values()]
+        .map((pp) => ({
+          name: pp.name,
+          rules: parentPackResolved.get(pp.name) || new Set(),
+        }))
+        .filter((pp) => pp.rules.size > 0 && [...pp.rules].every((r) => desiredSet.has(r)));
+
+      // Prefer exact same-named pack first, then greedy cover of uncoveredInherited
+      eligibleParentPacks.sort((a, b) => {
+        if (a.name === cPack.name) return -1;
+        if (b.name === cPack.name) return 1;
+        return b.rules.size - a.rules.size;
+      });
+
+      for (const cand of eligibleParentPacks) {
+        const hits = [...cand.rules].filter((r) => uncoveredInherited.has(r));
+        if (hits.length > 0 || (cand.name === cPack.name && uncoveredInherited.size > 0)) {
+          addedParentExtends.push(`${pName}:${cand.name}`);
+          for (const h of hits) uncoveredInherited.delete(h);
+        }
+        if (uncoveredInherited.size === 0) break;
+      }
+    }
+
+    // Any inherited rule still not covered by any parent pack is retained locally so the pack never loses a rule
+    for (const leftover of uncoveredInherited) {
+      retainedIdenticalRules.add(leftover);
+    }
+
+    const nextExtends = [...new Set([...cPack.extends, ...addedParentExtends])];
+    const nextRules = cPack.rules.filter((r) => !identicalCandidates.has(r) || retainedIdenticalRules.has(r));
+    packUpdates.set(cPack.name, { extends: nextExtends, rules: nextRules });
+  }
+
+  // Never delete a rule from childHub/rules/ if it was orphaned (in no pack) unless parent has it in defaultPacks
+  const allChildPackRules = new Set([...childPacksMap.values()].flatMap((p) => p.rules));
+  for (const rel of identicalCandidates) {
+    if (!allChildPackRules.has(rel)) {
+      retainedIdenticalRules.add(rel);
+    }
+  }
+
+  const rulesToDelete = [...identicalCandidates].filter((r) => !retainedIdenticalRules.has(r)).sort();
+  const effectiveRemote =
+    parentRemote ||
+    tryGit(absParent, ['remote', 'get-url', 'origin'], env) ||
+    loadGlobalConfig(env).config.hubs?.[pName]?.remote ||
+    null;
+
+  if (dryRun) {
+    return {
+      ok: true,
+      dryRun: true,
+      childHub: childManifest.name,
+      parentHub: pName,
+      parentRemote: effectiveRemote,
+      wouldRemoveIdenticalRules: rulesToDelete,
+      wouldStampOverrides: overrideTargets.map((r) => r.relPath),
+      packUpdates: Object.fromEntries(packUpdates),
+    };
+  }
+
+  const touched = [HUB_MANIFEST_FILE, 'README.md'];
+
+  // 1. Delete covered byte-identical duplicate rules from child hub
+  const childRulesRoot = path.join(absChild, 'rules');
+  for (const rel of rulesToDelete) {
+    const absFile = path.join(childRulesRoot, rel);
+    if (fs.existsSync(absFile)) {
+      fs.unlinkSync(absFile);
+      removeEmptyParentDirs(path.dirname(absFile), [absChild, childRulesRoot]);
+      touched.push(`rules/${rel}`);
+    }
+  }
+
+  // 2. Stamp `overrides: "<parentHub>/<relPath>"` onto refined child rules
+  const stampedOverrides = [];
+  for (const cRule of overrideTargets) {
+    const expectedOverride = `${pName}/${cRule.relPath}`;
+    if (cRule.frontmatter.overrides === expectedOverride) continue;
+    const nextFm = {
+      ...cRule.frontmatter,
+      overrides: expectedOverride,
+    };
+    const fmStr = serializeFrontmatter(nextFm, {
+      keyOrder: ['id', 'description', 'mode', 'paths', 'harnesses', 'priority', 'overrides', 'locked'],
+      alwaysQuoteKeys: new Set(['description', 'paths', 'overrides']),
+    });
+    fs.writeFileSync(cRule.absPath, `${fmStr}\n${cRule.body.trim()}\n`, 'utf8');
+    touched.push(`rules/${cRule.relPath}`);
+    stampedOverrides.push(cRule.relPath);
+  }
+
+  // 3. Write updated child packs
+  for (const [packName, nextPack] of packUpdates.entries()) {
+    const rawPack = childPacksMap.get(packName);
+    const packAbs = path.join(absChild, rawPack.file);
+    const doc = {
+      name: rawPack.name,
+      description: rawPack.description,
+      extends: nextPack.extends,
+      rules: nextPack.rules,
+    };
+    fs.writeFileSync(packAbs, `${JSON.stringify(doc, null, 2)}\n`, 'utf8');
+    touched.push(rawPack.file);
+  }
+
+  // 4. Update child rulebook-hub.json (v2) extends + refresh README.md
+  const nextManifestExtends = [...(childManifest.extends || [])];
+  const extEntry = normalizeHubExtendEntry({
+    name: pName,
+    ...(effectiveRemote ? { remote: effectiveRemote } : {}),
+    packs: [],
+  });
+  const extIdx = nextManifestExtends.findIndex((e) => e.name === pName);
+  if (extIdx >= 0) nextManifestExtends[extIdx] = extEntry;
+  else nextManifestExtends.push(extEntry);
+
+  const savedManifest = writeHubManifest(absChild, {
+    ...childManifest,
+    extends: nextManifestExtends,
+  });
+
+  const refreshedRules = loadCanonicalRulesFromDir(childRulesRoot, 'rules');
+  const refreshedPacks = loadRawPacks(absChild);
+  fs.writeFileSync(path.join(absChild, 'README.md'), renderHubReadme(savedManifest, refreshedPacks, refreshedRules), 'utf8');
+
+  // Upgrade legacy v1 `scripts/validate-hub.mjs` if present so hub CI validates v2 manifests & cross-hub `<parent>:<pack>` extends
+  const validateScript = path.join(absChild, 'scripts', 'validate-hub.mjs');
+  if (fs.existsSync(validateScript)) {
+    const rawVal = fs.readFileSync(validateScript, 'utf8');
+    if (rawVal.includes('manifest.version !== 1') || !rawVal.includes("includes(':')")) {
+      const upgradedValidator = [
+        '#!/usr/bin/env node',
+        '// Validates rulebook-hub.json (v1/v2), pack inheritance (including cross-hub <parent>:<pack>), rule existence, and frontmatter.',
+        "import fs from 'node:fs';",
+        "import path from 'node:path';",
+        '',
+        "const ROOT = path.resolve(import.meta.dirname, '..');",
+        "const VALID_MODES = new Set(['always', 'glob', 'on-demand', 'manual']);",
+        'const errors = [];',
+        '',
+        "const manifestPath = path.join(ROOT, 'rulebook-hub.json');",
+        'if (!fs.existsSync(manifestPath)) {',
+        "  console.error('Missing rulebook-hub.json');",
+        '  process.exit(1);',
+        '}',
+        "const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));",
+        'if (!manifest.name || ![1, 2].includes(manifest.version)) {',
+        "  errors.push('rulebook-hub.json must specify version: 1 or 2 and a non-empty name');",
+        '}',
+        'const declaredParents = new Set(',
+        '  (manifest.extends ?? []).map((e) => (typeof e === "string" ? e.split(":")[0] : e?.name)).filter(Boolean),',
+        ');',
+        '',
+        "function walkRules(dir, prefix = '') {",
+        '  const out = [];',
+        '  if (!fs.existsSync(dir)) return out;',
+        '  for (const ent of fs.readdirSync(dir, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {',
+        '    const rel = prefix ? `${prefix}/${ent.name}` : ent.name;',
+        '    const abs = path.join(dir, ent.name);',
+        '    if (ent.isDirectory()) out.push(...walkRules(abs, rel));',
+        "    else if (ent.isFile() && ent.name.endsWith('.md')) out.push({ rel, abs });",
+        '  }',
+        '  return out;',
+        '}',
+        '',
+        "const ruleFiles = walkRules(path.join(ROOT, 'rules'));",
+        'const ruleSet = new Set(ruleFiles.map((r) => r.rel));',
+        '',
+        'for (const r of ruleFiles) {',
+        "  const raw = fs.readFileSync(r.abs, 'utf8');",
+        '  const m = raw.match(/^---\\n([\\s\\S]*?)\\n---/);',
+        '  if (!m) {',
+        '    errors.push(`rules/${r.rel}: missing YAML frontmatter`);',
+        '    continue;',
+        '  }',
+        '  const fm = m[1];',
+        '  const modeMatch = fm.match(/^mode:\\s*([^\\s#]+)/m);',
+        '  const descMatch = fm.match(/^description:\\s*(.+)/m);',
+        "  if (!modeMatch || !VALID_MODES.has(modeMatch[1].replace(/^['\"]|['\"]$/g, ''))) {",
+        '    errors.push(`rules/${r.rel}: missing or invalid mode`);',
+        '  }',
+        '  if (!descMatch) {',
+        '    errors.push(`rules/${r.rel}: missing description`);',
+        '  }',
+        "  if (modeMatch?.[1] === 'glob' && !/^paths:/m.test(fm)) {",
+        '    errors.push(`rules/${r.rel}: mode=glob requires paths`);',
+        '  }',
+        '}',
+        '',
+        'const packs = new Map();',
+        "for (const f of fs.readdirSync(path.join(ROOT, 'packs')).filter((n) => n.endsWith('.json')).sort()) {",
+        "  const obj = JSON.parse(fs.readFileSync(path.join(ROOT, 'packs', f), 'utf8'));",
+        "  const name = obj.name || f.replace(/\\.json$/, '');",
+        '  packs.set(name, obj);',
+        '  for (const rel of obj.rules ?? []) {',
+        '    if (!ruleSet.has(rel)) errors.push(`packs/${f}: referenced rule "rules/${rel}" does not exist`);',
+        '  }',
+        '}',
+        '',
+        'function resolvePack(name, stack = []) {',
+        '  if (stack.includes(name)) {',
+        "    errors.push(`Circular pack extends: ${[...stack, name].join(' -> ')}`);",
+        '    return [];',
+        '  }',
+        '  const p = packs.get(name);',
+        '  if (!p) {',
+        '    errors.push(`Unknown parent pack "${name}" referenced from ${stack.at(-1)}`);',
+        '    return [];',
+        '  }',
+        '  const out = new Set();',
+        '  for (const parent of p.extends ?? []) {',
+        "    if (parent.includes(':')) {",
+        "      const parentHub = parent.split(':')[0];",
+        '      if (!declaredParents.has(parentHub)) {',
+        '        errors.push(`Cross-hub pack "${parent}" references undeclared parent hub "${parentHub}"`);',
+        '      }',
+        '      continue;',
+        '    }',
+        '    for (const r of resolvePack(parent, [...stack, name])) out.add(r);',
+        '  }',
+        '  for (const r of p.rules ?? []) out.add(r);',
+        '  return [...out];',
+        '}',
+        '',
+        'for (const name of packs.keys()) resolvePack(name);',
+        '',
+        'if (errors.length > 0) {',
+        "  console.error('Hub validation failed:\\n' + errors.map((e) => `  - ${e}`).join('\\n'));",
+        '  process.exit(1);',
+        '}',
+        'console.log(`Hub "${manifest.name}" (v${manifest.version}) valid: ${ruleFiles.length} local rules across ${packs.size} packs (extends: ${[...declaredParents].join(", ") || "none"}).`);',
+        '',
+      ].join('\n');
+      fs.writeFileSync(validateScript, upgradedValidator, { encoding: 'utf8', mode: 0o755 });
+      touched.push('scripts/validate-hub.mjs');
+    }
+  }
+
+  const commitResult = commit
+    ? gitAutoCommit(
+        absChild,
+        [...new Set(touched)],
+        commitMessage || `feat(hub): inherit shared rules from ${pName} and deduplicate packs`,
+        env,
+      )
+    : { committed: false, reason: 'commit disabled' };
+
+  recordHub({ name: savedManifest.name, hubDir: absChild, env });
+
+  return {
+    ok: true,
+    dryRun: false,
+    childHub: savedManifest.name,
+    parentHub: pName,
+    parentRemote: effectiveRemote,
+    removedIdenticalRules: rulesToDelete,
+    stampedOverrides,
+    remainingChildRuleCount: refreshedRules.length,
+    commit: commitResult,
+  };
+}
+
 export function registerHub({
   name,
   hubPath,
   remote,
+  transport = null,
   defaultBranch = 'main',
   setDefault = false,
   env = process.env,
@@ -635,9 +1290,13 @@ export function registerHub({
   if (!hubPath && !remote) {
     throw new Error('registerHub requires at least one of "hubPath" or "remote"');
   }
-  const absPath = hubPath ? path.resolve(hubPath) : undefined;
+  const absPath = hubPath && !isStreamableRemote(hubPath, { transportHint: transport, env }) ? path.resolve(hubPath) : undefined;
+  const effectiveRemote = remote || (!absPath && hubPath ? hubPath : undefined);
   const manifest = absPath ? loadHubManifest(absPath) : null;
-  const hubName = sanitizeHubName(name || manifest?.name || (absPath ? path.basename(absPath) : 'hub'));
+  const locatorHint = effectiveRemote ? parseHubLocator(String(effectiveRemote), { transportHint: transport, env }) : null;
+  const hubName = sanitizeHubName(
+    name || manifest?.name || (absPath ? path.basename(absPath) : locatorHint?.hubNameHint || 'hub'),
+  );
 
   const loaded = loadGlobalConfig(env);
   const cfg = loaded.config;
@@ -650,7 +1309,8 @@ export function registerHub({
   cfg.hubs[hubName] = {
     ...(cfg.hubs[hubName] || {}),
     ...(absPath ? { path: absPath } : {}),
-    ...(remote ? { remote: String(remote) } : {}),
+    ...(effectiveRemote ? { remote: String(effectiveRemote) } : {}),
+    ...(transport ? { transport: String(transport) } : {}),
     defaultBranch: String(defaultBranch || 'main'),
     registeredAt: cfg.hubs[hubName]?.registeredAt || now,
   };
@@ -659,6 +1319,7 @@ export function registerHub({
   }
 
   const savedPath = saveGlobalConfig(cfg, env);
+  recordHub({ name: hubName, hubDir: absPath || null, remote: effectiveRemote || null, env });
   return {
     ok: true,
     name: hubName,
@@ -680,6 +1341,11 @@ export function unregisterHub(name, { env = process.env } = {}) {
     cfg.defaultHub = Object.keys(cfg.hubs).sort()[0] ?? null;
   }
   saveGlobalConfig(cfg, env);
+  const reg = loadMachineRegistry(env, { pruneMissing: true });
+  if (reg.hubs[hubName]) {
+    delete reg.hubs[hubName];
+    saveMachineRegistry(reg, env);
+  }
   return { ok: true, removed: hubName, defaultHub: cfg.defaultHub };
 }
 
@@ -690,11 +1356,15 @@ export function listHubs(env = process.env) {
     .map(([name, info]) => {
       const existsLocally = Boolean(info.path && fs.existsSync(info.path));
       const manifest = existsLocally ? loadHubManifest(info.path) : null;
+      const inferredTransport = info.transport
+        || (info.remote ? parseHubLocator(info.remote, { env })?.transport || 'git' : 'local');
       return {
         name,
         isDefault: loaded.config.defaultHub === name,
         path: info.path ?? null,
         remote: info.remote ?? null,
+        transport: inferredTransport,
+        streamable: Boolean(info.remote && isStreamableRemote(info.remote, { transportHint: info.transport, env })),
         defaultBranch: info.defaultBranch ?? 'main',
         existsLocally,
         initialized: Boolean(manifest?.initialized),
@@ -708,6 +1378,7 @@ export function listHubs(env = process.env) {
     configPath: globalConfigPath(env),
     defaultHub: loaded.config.defaultHub,
     hubs,
+    supportedTransports: listSupportedTransports(),
   };
 }
 
@@ -749,13 +1420,15 @@ function ensureRemoteHubCache(hubName, remote, ref, { fetch = false, env = proce
   return cacheDir;
 }
 
-// Resolve one hub directory from explicit path, .rules/local.json, global registry, relative path, or git remote cache.
+// Resolve one hub from explicit path, .rules/local.json, global registry, relative path, cloneless stream, or git remote cache.
 export function resolveHub({
   repoRoot = null,
   relativeBaseDir = null,
   hubName = null,
   hubPath = null,
   hubRemote = null,
+  transport = null,
+  preferStream = false,
   ref = null,
   fetch = false,
   env = process.env,
@@ -771,12 +1444,63 @@ export function resolveHub({
   const chosenName = hubName || projectSub?.name || globalCfg.defaultHub || null;
   const registryEntry = chosenName ? globalCfg.hubs[chosenName] : null;
   const effectiveRef = ref || projectSub?.ref || registryEntry?.defaultBranch || null;
+  const effectiveTransport = transport || projectSub?.transport || registryEntry?.transport || null;
+  const forceRemoteStream =
+    preferStream ||
+    (effectiveTransport && !['local', 'git', 'auto'].includes(effectiveTransport)) ||
+    effectiveTransport === 'stream' ||
+    Boolean(hubRemote && !hubName && !hubPath);
 
-  // 1. Explicit path
+  // 1. Explicit path (or stream:// URI / streamable remote locator passed as hubPath)
   if (hubPath) {
+    if (typeof hubPath === 'string' && hubPath.startsWith('stream://')) {
+      const cached = getSnapshotByVirtualUri(hubPath);
+      if (!cached) return { ok: false, error: `Streamed hub snapshot "${hubPath}" not found` };
+      return {
+        ok: true,
+        name: chosenName || cached.snapshot.hubName,
+        dir: cached.snapshot.virtualUri,
+        virtualUri: cached.snapshot.virtualUri,
+        sourceType: 'stream',
+        transport: cached.snapshot.transport,
+        remote: cached.snapshot.remote,
+        commit: cached.snapshot.revision,
+        manifest: cached.snapshot.manifest,
+        snapshot: cached.snapshot,
+      };
+    }
+    if (isStreamableRemote(hubPath, { transportHint: effectiveTransport, env })) {
+      try {
+        const snap = streamHubSnapshotSync(hubPath, {
+          ref: effectiveRef,
+          transportHint: effectiveTransport,
+          fetch,
+          hubNameOverride: chosenName,
+          env,
+        });
+        return {
+          ok: true,
+          name: chosenName || snap.hubName,
+          dir: snap.virtualUri,
+          virtualUri: snap.virtualUri,
+          sourceType: 'stream',
+          transport: snap.transport,
+          remote: hubPath,
+          commit: snap.revision,
+          manifest: snap.manifest,
+          snapshot: snap,
+        };
+      } catch (err) {
+        return { ok: false, error: err instanceof Error ? err.message : String(err) };
+      }
+    }
+    const baseForRel =
+      relativeBaseDir && !String(relativeBaseDir).startsWith('stream://')
+        ? relativeBaseDir
+        : repoRoot || process.cwd();
     const abs = isAbsoluteOrHomePath(hubPath)
       ? path.resolve(hubPath)
-      : path.resolve(relativeBaseDir || repoRoot || process.cwd(), hubPath);
+      : path.resolve(baseForRel, hubPath);
     if (!fs.existsSync(abs)) return { ok: false, error: `Hub directory "${abs}" does not exist` };
     const manifest = loadHubManifest(abs);
     const name = chosenName || manifest?.name || sanitizeHubName(path.basename(abs));
@@ -785,63 +1509,100 @@ export function resolveHub({
       name,
       dir: abs,
       sourceType: 'local',
+      transport: 'local',
       remote: tryGit(abs, ['remote', 'get-url', 'origin'], env) || registryEntry?.remote || null,
       commit: tryGit(abs, ['rev-parse', 'HEAD'], env),
       manifest,
+      snapshot: null,
     };
   }
 
-  // 2. Machine-local project override (.rules/local.json hubLocalPaths[chosenName])
-  const localOverridePath = chosenName ? projectLocal.hubLocalPaths?.[chosenName] : null;
-  if (localOverridePath && fs.existsSync(localOverridePath)) {
-    const abs = path.resolve(localOverridePath);
-    const manifest = loadHubManifest(abs);
-    return {
-      ok: true,
-      name: chosenName || manifest?.name || sanitizeHubName(path.basename(abs)),
-      dir: abs,
-      sourceType: 'local',
-      remote: projectSub?.remote || registryEntry?.remote || null,
-      commit: tryGit(abs, ['rev-parse', 'HEAD'], env),
-      manifest,
-    };
-  }
-
-  // 3. Global hub registry local path
-  if (registryEntry?.path && fs.existsSync(registryEntry.path)) {
-    const abs = path.resolve(registryEntry.path);
-    const manifest = loadHubManifest(abs);
-    return {
-      ok: true,
-      name: chosenName,
-      dir: abs,
-      sourceType: 'local',
-      remote: registryEntry.remote || tryGit(abs, ['remote', 'get-url', 'origin'], env) || null,
-      commit: tryGit(abs, ['rev-parse', 'HEAD'], env),
-      manifest,
-    };
-  }
-
-  // 4. Relative path inside project .rules/config.json subscription
-  if (repoRoot && projectSub?.path && !isAbsoluteOrHomePath(projectSub.path)) {
-    const abs = path.resolve(repoRoot, projectSub.path);
-    if (fs.existsSync(abs)) {
+  if (!forceRemoteStream) {
+    // 2. Machine-local project override (.rules/local.json hubLocalPaths[chosenName])
+    const localOverridePath = chosenName ? projectLocal.hubLocalPaths?.[chosenName] : null;
+    if (localOverridePath && fs.existsSync(localOverridePath)) {
+      const abs = path.resolve(localOverridePath);
       const manifest = loadHubManifest(abs);
       return {
         ok: true,
         name: chosenName || manifest?.name || sanitizeHubName(path.basename(abs)),
         dir: abs,
         sourceType: 'local',
-        remote: projectSub.remote || tryGit(abs, ['remote', 'get-url', 'origin'], env) || null,
+        transport: 'local',
+        remote: projectSub?.remote || registryEntry?.remote || null,
         commit: tryGit(abs, ['rev-parse', 'HEAD'], env),
         manifest,
+        snapshot: null,
       };
+    }
+
+    // 3. Global hub registry local path
+    if (registryEntry?.path && fs.existsSync(registryEntry.path)) {
+      const abs = path.resolve(registryEntry.path);
+      const manifest = loadHubManifest(abs);
+      return {
+        ok: true,
+        name: chosenName,
+        dir: abs,
+        sourceType: 'local',
+        transport: 'local',
+        remote: registryEntry.remote || tryGit(abs, ['remote', 'get-url', 'origin'], env) || null,
+        commit: tryGit(abs, ['rev-parse', 'HEAD'], env),
+        manifest,
+        snapshot: null,
+      };
+    }
+
+    // 4. Relative path inside project .rules/config.json subscription
+    if (repoRoot && projectSub?.path && !isAbsoluteOrHomePath(projectSub.path)) {
+      const abs = path.resolve(repoRoot, projectSub.path);
+      if (fs.existsSync(abs)) {
+        const manifest = loadHubManifest(abs);
+        return {
+          ok: true,
+          name: chosenName || manifest?.name || sanitizeHubName(path.basename(abs)),
+          dir: abs,
+          sourceType: 'local',
+          transport: 'local',
+          remote: projectSub.remote || tryGit(abs, ['remote', 'get-url', 'origin'], env) || null,
+          commit: tryGit(abs, ['rev-parse', 'HEAD'], env),
+          manifest,
+          snapshot: null,
+        };
+      }
     }
   }
 
-  // 5. Remote git clone/fetch cache
+  // 5. Cloneless remote stream (GitHub, Gist, GitLab, SSH, Google Drive, S3/R2, HTTPS) OR git clone fallback
   const effectiveRemote = hubRemote || projectSub?.remote || registryEntry?.remote || null;
   if (effectiveRemote) {
+    const hint = effectiveTransport === 'stream' ? null : effectiveTransport;
+    if (isStreamableRemote(effectiveRemote, { transportHint: hint, env })) {
+      try {
+        const snap = streamHubSnapshotSync(effectiveRemote, {
+          ref: effectiveRef,
+          transportHint: hint,
+          fetch,
+          hubNameOverride: chosenName,
+          env,
+        });
+        return {
+          ok: true,
+          name: chosenName || snap.hubName,
+          dir: snap.virtualUri,
+          virtualUri: snap.virtualUri,
+          sourceType: 'stream',
+          transport: snap.transport,
+          remote: effectiveRemote,
+          commit: snap.revision,
+          manifest: snap.manifest,
+          snapshot: snap,
+        };
+      } catch (err) {
+        return { ok: false, error: err instanceof Error ? err.message : String(err) };
+      }
+    }
+
     const name = chosenName || sanitizeHubName(path.basename(effectiveRemote, '.git'));
     const cacheDir = ensureRemoteHubCache(name, effectiveRemote, effectiveRef, { fetch, env });
     const manifest = loadHubManifest(cacheDir);
@@ -850,9 +1611,11 @@ export function resolveHub({
       name,
       dir: cacheDir,
       sourceType: 'cache',
+      transport: 'git',
       remote: effectiveRemote,
       commit: tryGit(cacheDir, ['rev-parse', 'HEAD'], env),
       manifest,
+      snapshot: null,
     };
   }
 
@@ -870,10 +1633,12 @@ export function resolveHub({
 export function resolveHubGraph({
   subscriptions = [],
   repoRoot = null,
+  allowGlobalLockedExcludes = false,
   fetch = false,
   env = process.env,
 } = {}) {
   const enabledSubs = (subscriptions || []).filter((s) => s && s.enabled !== false);
+  const globalLockedHashes = allowGlobalLockedExcludes ? collectGlobalLockedBodyHashes(env) : new Set();
   const nodes = new Map(); // hubName -> node metadata
   const errors = [];
   const warnings = [];
@@ -902,6 +1667,7 @@ export function resolveHubGraph({
       hubName: rawName,
       hubPath: spec._absPath || (spec.path && !isAbsoluteOrHomePath(spec.path) ? spec.path : null),
       hubRemote: spec.remote || null,
+      transport: spec.transport || null,
       ref: pinnedRef,
       fetch,
       env,
@@ -937,10 +1703,21 @@ export function resolveHubGraph({
         existing.requestedRefBy = viaHub || 'direct subscription';
       }
     } else {
-      const rulesRoot = path.join(resolved.dir, 'rules');
-      const allRules = loadCanonicalRulesFromDir(rulesRoot, 'rules');
-      const rulesByRel = new Map(allRules.map((r) => [r.relPath, r]));
-      const packsMap = loadRawPacks(resolved.dir);
+      const allRules = resolved.snapshot
+        ? resolved.snapshot.rules
+        : loadCanonicalRulesFromDir(path.join(resolved.dir, 'rules'), 'rules');
+      const rulesByRel = resolved.snapshot
+        ? resolved.snapshot.rulesByRel
+        : new Map(allRules.map((r) => [r.relPath, r]));
+      const allPolicies = resolved.snapshot
+        ? resolved.snapshot.policies
+        : loadHubPoliciesFromDir(resolved.dir);
+      const policiesByRel = resolved.snapshot
+        ? resolved.snapshot.policiesByRel
+        : new Map(allPolicies.map((p) => [p.relPath, p]));
+      const packsMap = resolved.snapshot
+        ? resolved.snapshot.packsMap
+        : loadRawPacks(resolved.dir);
 
       nodes.set(name, {
         name,
@@ -951,12 +1728,14 @@ export function resolveHubGraph({
         requestedRefBy: viaHub || 'direct subscription',
         commit: resolved.commit ?? null,
         sourceType: resolved.sourceType,
+        transport: resolved.transport || (resolved.sourceType === 'local' ? 'local' : 'git'),
         manifest: resolved.manifest,
         direct: !viaHub,
         via: new Set(viaHub ? [viaHub] : []),
         parents: resolved.manifest.extends.map((e) => e.name),
         packsMap,
         rulesByRel,
+        policiesByRel,
         requestedPacks: new Set(),
         requiredPacks: new Set(resolved.manifest.requiredPacks || []),
         requestedInclude: new Set(),
@@ -969,8 +1748,9 @@ export function resolveHubGraph({
     // Traverse parent hubs FIRST so post-order always puts parents strictly before children
     if (!finished.has(name)) {
       const nextStack = [...stack, name];
+      const nextBaseDir = node.sourceType === 'stream' ? repoRoot : node.dir;
       for (const ext of node.manifest.extends) {
-        visit(ext, nextStack, name, node.dir);
+        visit(ext, nextStack, name, nextBaseDir);
       }
       if (!finished.has(name)) {
         finished.add(name);
@@ -1052,6 +1832,7 @@ export function resolveHubGraph({
     const matRel = `${HUB_SUBDIR_NAME}/${originHub}/${hubRel}`;
     if (!desiredFiles.has(matRel)) {
       desiredFiles.set(matRel, {
+        kind: 'rule',
         originHub,
         hubRel,
         content,
@@ -1064,13 +1845,50 @@ export function resolveHubGraph({
     }
   };
 
-  // First: every hub in the resolved graph ALWAYS contributes its own `requiredPacks`
+  const addPolicyToDesired = (originHub, polRelRaw, viaHub) => {
+    const originNode = nodes.get(originHub);
+    const polRel = toPosix(polRelRaw).replace(/^policies\//, '');
+    const normRel = polRel.endsWith('.json') ? polRel : `${polRel}.json`;
+    if (!originNode) {
+      errors.push(`Origin hub "${originHub}" could not be resolved for policy "${normRel}"`);
+      return;
+    }
+    const polObj = originNode.policiesByRel.get(normRel);
+    if (!polObj) {
+      errors.push(`Subscribed hub policy "policies/${normRel}" does not exist in hub "${originHub}"`);
+      return;
+    }
+    if (!polObj.valid) {
+      for (const e of polObj.errors || []) errors.push(`Hub "${originHub}" ${e}`);
+      return;
+    }
+    const content = polObj.raw.replace(/\r\n/g, '\n');
+    const matRel = `${HUB_SUBDIR_NAME}/${originHub}/policies/${normRel}`;
+    if (!desiredFiles.has(matRel)) {
+      desiredFiles.set(matRel, {
+        kind: 'policy',
+        originHub,
+        hubRel: normRel,
+        content,
+        sha: sha256(content),
+        locked: polObj.locked === true,
+        viaHubs: new Set(viaHub ? [viaHub] : []),
+      });
+    } else if (viaHub) {
+      desiredFiles.get(matRel).viaHubs.add(viaHub);
+    }
+  };
+
+  // First: every hub in the resolved graph ALWAYS contributes its own `requiredPacks` (rules + policies)
   for (const hubName of postOrder) {
     const node = nodes.get(hubName);
     for (const reqPack of node.requiredPacks) {
       try {
         for (const item of resolvePackRulesAcrossGraph(nodes, hubName, reqPack)) {
           addRuleToDesired(item.hubName, item.relPath, item.hubName === hubName ? null : hubName);
+        }
+        for (const item of resolvePackPoliciesAcrossGraph(nodes, hubName, reqPack)) {
+          addPolicyToDesired(item.hubName, item.relPath, item.hubName === hubName ? null : hubName);
         }
       } catch (err) {
         errors.push(err.message);
@@ -1079,22 +1897,43 @@ export function resolveHubGraph({
   }
 
   // Second: expand each edge's packs & includes, honoring edge-level excludes while blocking locked-rule excludes
+  // (unless a direct project subscription excludes a rule whose exact normalized body is already locked & active globally).
+  const isLockedRuleSatisfiedGlobally = (ruleObj, req) => {
+    if (!allowGlobalLockedExcludes || !req.isDirect || req.viaHub || !ruleObj?.body) return false;
+    return globalLockedHashes.has(sha256(normalizeBodyForComparison(ruleObj.body)));
+  };
+
+  const edgeMatchesExclude = (edgeExcludeSet, reqHubName, itemHubName, itemRelPath) => {
+    if (edgeExcludeSet.has(itemRelPath) && itemHubName === reqHubName) return true;
+    if (edgeExcludeSet.has(`${itemHubName}/${itemRelPath}`)) return true;
+    return false;
+  };
+
   const directExcludesByHub = new Map(); // hubName -> Set<relPath>
+  const directGlobalExcludes = new Set(); // bare relPath or "<originHub>/<relPath>" from direct subscriptions
   for (const req of edgeRequests) {
     const node = nodes.get(req.hubName);
     if (!node) continue;
     const edgeExcludeSet = new Set(req.exclude);
     if (req.isDirect) {
       if (!directExcludesByHub.has(req.hubName)) directExcludesByHub.set(req.hubName, new Set());
-      for (const e of edgeExcludeSet) directExcludesByHub.get(req.hubName).add(e);
+      for (const e of edgeExcludeSet) {
+        directExcludesByHub.get(req.hubName).add(e);
+        directGlobalExcludes.add(e);
+      }
     }
 
     // Strict locked-rule exclusion guard: no edge (child hub or direct repo) may exclude a `locked: true` rule
+    // unless allowGlobalLockedExcludes is true on a direct project subscription and global already locks identical content.
     for (const excRel of edgeExcludeSet) {
-      const targetRule = node.rulesByRel.get(excRel);
-      if (targetRule?.locked) {
+      const slash = excRel.indexOf('/');
+      const prefixedNode = slash > 0 && nodes.has(excRel.slice(0, slash)) ? nodes.get(excRel.slice(0, slash)) : null;
+      const targetNode = prefixedNode || node;
+      const lookupRel = prefixedNode ? excRel.slice(slash + 1) : excRel;
+      const targetRule = targetNode.rulesByRel.get(lookupRel);
+      if (targetRule?.locked && !isLockedRuleSatisfiedGlobally(targetRule, req)) {
         errors.push(
-          `locked_rule_excluded: Cannot exclude locked rule "rules/${excRel}" from hub "${req.hubName}" (requested by ${req.viaHub ? `child hub "${req.viaHub}"` : 'repository subscription'})`,
+          `locked_rule_excluded: Cannot exclude locked rule "rules/${lookupRel}" from hub "${targetNode.name}" (requested by ${req.viaHub ? `child hub "${req.viaHub}"` : 'repository subscription'})`,
         );
       }
     }
@@ -1102,10 +1941,36 @@ export function resolveHubGraph({
     for (const packName of req.packs) {
       try {
         for (const item of resolvePackRulesAcrossGraph(nodes, req.hubName, packName)) {
-          const isExcludedByEdge = item.hubName === req.hubName && edgeExcludeSet.has(item.relPath);
-          if (isExcludedByEdge) continue;
+          const isExcludedByEdge =
+            edgeMatchesExclude(edgeExcludeSet, req.hubName, item.hubName, item.relPath) ||
+            (req.isDirect && edgeExcludeSet.has(item.relPath));
+          if (isExcludedByEdge) {
+            const originRule = nodes.get(item.hubName)?.rulesByRel.get(item.relPath);
+            if (originRule?.locked && !isLockedRuleSatisfiedGlobally(originRule, req)) {
+              const msg = `locked_rule_excluded: Cannot exclude locked rule "rules/${item.relPath}" from hub "${item.hubName}" (requested by ${req.viaHub ? `child hub "${req.viaHub}"` : 'repository subscription'})`;
+              if (!errors.includes(msg)) errors.push(msg);
+              continue;
+            }
+            continue;
+          }
           const via = req.viaHub || (item.hubName !== req.hubName ? req.hubName : null);
           addRuleToDesired(item.hubName, item.relPath, via);
+        }
+        for (const polItem of resolvePackPoliciesAcrossGraph(nodes, req.hubName, packName)) {
+          const polKey = `policies/${polItem.relPath}`;
+          const isExcludedPol =
+            edgeMatchesExclude(edgeExcludeSet, req.hubName, polItem.hubName, polKey) ||
+            (req.isDirect && edgeExcludeSet.has(polKey));
+          if (isExcludedPol) {
+            const originPol = nodes.get(polItem.hubName)?.policiesByRel.get(polItem.relPath);
+            if (originPol?.locked) {
+              const msg = `locked_rule_excluded: Cannot exclude locked policy "policies/${polItem.relPath}" from hub "${polItem.hubName}"`;
+              if (!errors.includes(msg)) errors.push(msg);
+            }
+            continue;
+          }
+          const via = req.viaHub || (polItem.hubName !== req.hubName ? req.hubName : null);
+          addPolicyToDesired(polItem.hubName, polItem.relPath, via);
         }
       } catch (err) {
         errors.push(err.message);
@@ -1114,24 +1979,28 @@ export function resolveHubGraph({
 
     for (const incRel of req.include) {
       if (edgeExcludeSet.has(incRel)) continue;
-      addRuleToDesired(req.hubName, incRel, req.viaHub);
+      if (incRel.startsWith('policies/') || incRel.toLowerCase().endsWith('.json')) {
+        addPolicyToDesired(req.hubName, incRel, req.viaHub);
+      } else {
+        addRuleToDesired(req.hubName, incRel, req.viaHub);
+      }
     }
   }
 
-  // Direct consumer exclude on an unlocked rule (even if another pack brought it in)
-  // Still strictly blocks excluding any `locked: true` rule (already checked above, double-checked here).
-  for (const [hubName, excSet] of directExcludesByHub.entries()) {
-    for (const excRel of excSet) {
-      const matRel = `${HUB_SUBDIR_NAME}/${hubName}/${excRel}`;
-      const existing = desiredFiles.get(matRel);
-      if (existing) {
-        if (existing.locked) {
-          const msg = `locked_rule_excluded: Cannot exclude locked rule "rules/${excRel}" from hub "${hubName}"`;
-          if (!errors.includes(msg)) errors.push(msg);
-        } else {
-          desiredFiles.delete(matRel);
-        }
-      }
+  // Direct consumer exclude on an unlocked (or globally-satisfied locked) rule even if another pack brought it in.
+  for (const [matRel, existing] of [...desiredFiles.entries()]) {
+    const hubRelKey = `${existing.originHub}/${existing.hubRel}`;
+    const matchedDirect =
+      directExcludesByHub.get(existing.originHub)?.has(existing.hubRel) ||
+      directGlobalExcludes.has(hubRelKey) ||
+      directGlobalExcludes.has(existing.hubRel);
+    if (!matchedDirect) continue;
+    const originRule = nodes.get(existing.originHub)?.rulesByRel.get(existing.hubRel);
+    if (existing.locked && !isLockedRuleSatisfiedGlobally(originRule, { isDirect: true, viaHub: null })) {
+      const msg = `locked_rule_excluded: Cannot exclude locked rule "rules/${existing.hubRel}" from hub "${existing.originHub}"`;
+      if (!errors.includes(msg)) errors.push(msg);
+    } else {
+      desiredFiles.delete(matRel);
     }
   }
 
@@ -1150,23 +2019,25 @@ export function resolveHubGraph({
 }
 
 export function listHubCatalog(hubDir, { includeInherited = true, repoRoot = null, fetch = false, env = process.env } = {}) {
-  const absHub = path.resolve(hubDir);
-  const manifest = loadHubManifest(absHub);
-  if (!manifest) {
-    return { ok: false, error: `${absHub} is not an initialized rulebook hub (${HUB_MANIFEST_FILE} missing)` };
-  }
-  const rulesRoot = path.join(absHub, 'rules');
-  const rules = loadCanonicalRulesFromDir(rulesRoot, 'rules');
-  const packsMap = loadRawPacks(absHub);
+  const opened = openHubTarget(hubDir, { fetch, env });
+  if (!opened.ok) return opened;
+  const manifest = opened.manifest;
+  const rules = opened.rules;
+  const policies = opened.policies;
+  const packsMap = opened.packsMap;
   const packs = [];
   const packErrors = [];
 
   // Optionally resolve full inheritance graph so cross-hub pack extends and parent hubs are visible
   let graph = null;
   if (includeInherited && manifest.extends.length > 0) {
+    const selfSub =
+      opened.kind === 'stream'
+        ? { enabled: true, name: manifest.name, remote: opened.remote, packs: [], hasExplicitSelection: true }
+        : { enabled: true, name: manifest.name, _absPath: opened.hubDir, packs: [], hasExplicitSelection: true };
     graph = resolveHubGraph({
-      subscriptions: [{ enabled: true, name: manifest.name, _absPath: absHub, packs: [], hasExplicitSelection: true }],
-      repoRoot: absHub,
+      subscriptions: [selfSub],
+      repoRoot: opened.kind === 'stream' ? repoRoot : opened.hubDir,
       fetch,
       env,
     });
@@ -1175,12 +2046,17 @@ export function listHubCatalog(hubDir, { includeInherited = true, repoRoot = nul
   for (const p of packsMap.values()) {
     try {
       let resolvedRules;
+      let resolvedPolicies;
       if (graph?.ok) {
         resolvedRules = resolvePackRulesAcrossGraph(graph.nodes, manifest.name, p.name).map((item) =>
           item.hubName === manifest.name ? item.relPath : `${item.hubName}:${item.relPath}`,
         );
+        resolvedPolicies = resolvePackPoliciesAcrossGraph(graph.nodes, manifest.name, p.name).map((item) =>
+          item.hubName === manifest.name ? item.relPath : `${item.hubName}:${item.relPath}`,
+        );
       } else {
         resolvedRules = resolvePackRules(packsMap, p.name);
+        resolvedPolicies = resolvePackPolicies(packsMap, p.name);
       }
       packs.push({
         name: p.name,
@@ -1189,6 +2065,8 @@ export function listHubCatalog(hubDir, { includeInherited = true, repoRoot = nul
         extends: p.extends,
         directRules: p.rules,
         resolvedRules,
+        directPolicies: p.policies || [],
+        resolvedPolicies,
       });
     } catch (err) {
       packErrors.push(err.message);
@@ -1197,15 +2075,27 @@ export function listHubCatalog(hubDir, { includeInherited = true, repoRoot = nul
 
   return {
     ok: packErrors.length === 0 && (!graph || graph.ok),
-    hubDir: absHub,
+    hubDir: opened.hubDir,
+    transport: opened.transport,
+    sourceType: opened.kind,
     manifest,
-    commit: tryGit(absHub, ['rev-parse', 'HEAD'], env),
+    commit: opened.commit,
     extends: manifest.extends.map(serializeExtendEntry),
     requiredPacks: manifest.requiredPacks,
     resolvedOrder: graph?.resolvedOrder ?? [manifest.name],
     inheritanceErrors: graph && !graph.ok ? graph.errors : [],
     packs,
     packErrors,
+    policies: policies.map((pol) => ({
+      relPath: pol.relPath,
+      sourcePath: pol.sourcePath,
+      id: pol.id,
+      description: pol.description,
+      locked: pol.locked,
+      ruleCount: pol.rules.length,
+      bytes: pol.bytes,
+      valid: pol.valid,
+    })),
     rules: rules.map((r) => ({
       relPath: r.relPath,
       sourcePath: r.sourcePath,
@@ -1223,13 +2113,31 @@ export function listHubCatalog(hubDir, { includeInherited = true, repoRoot = nul
   };
 }
 
-export function readHubRule(hubDir, rulePath) {
-  const absHub = path.resolve(hubDir);
+export function readHubRule(hubDir, rulePath, { env = process.env } = {}) {
+  const opened = openHubTarget(hubDir, { env });
+  if (!opened.ok) return opened;
   const cleaned = toPosix(String(rulePath || '')).replace(/^rules\//, '');
   const relPath = normalizeRuleRelPath(cleaned);
-  const abs = resolveInside(path.join(absHub, 'rules'), relPath);
+  if (opened.kind === 'stream') {
+    const r = opened.snapshot.rulesByRel.get(relPath);
+    if (!r) {
+      return { ok: false, error: `Hub rule "rules/${relPath}" not found in ${opened.hubDir}` };
+    }
+    return {
+      ok: true,
+      relPath,
+      sourcePath: `rules/${relPath}`,
+      transport: opened.transport,
+      frontmatter: r.frontmatter,
+      locked: r.locked,
+      body: r.body,
+      sha256: sha256(r.raw),
+      bytes: r.bytes,
+    };
+  }
+  const abs = resolveInside(path.join(opened.hubDir, 'rules'), relPath);
   if (!fs.existsSync(abs)) {
-    return { ok: false, error: `Hub rule "rules/${relPath}" not found in ${absHub}` };
+    return { ok: false, error: `Hub rule "rules/${relPath}" not found in ${opened.hubDir}` };
   }
   const raw = fs.readFileSync(abs, 'utf8');
   const parsed = parseFrontmatter(raw);
@@ -1237,6 +2145,7 @@ export function readHubRule(hubDir, rulePath) {
     ok: true,
     relPath,
     sourcePath: `rules/${relPath}`,
+    transport: 'local',
     frontmatter: parsed.data,
     locked: parsed.data.locked === true,
     body: parsed.body.trim(),
@@ -1246,12 +2155,13 @@ export function readHubRule(hubDir, rulePath) {
 }
 
 export function searchHubRules(hubDir, query, { includeInherited = false, env = process.env } = {}) {
+  const opened = openHubTarget(hubDir, { env });
+  if (!opened.ok) return opened;
   const catalog = listHubCatalog(hubDir, { includeInherited, env });
   if (!catalog.ok) return catalog;
   const q = String(query ?? '').trim().toLowerCase();
   const terms = [...new Set(q.split(/[^a-z0-9._-]+/).filter((t) => t.length >= 2))];
-  const rulesRoot = path.join(path.resolve(hubDir), 'rules');
-  const all = loadCanonicalRulesFromDir(rulesRoot, 'rules');
+  const all = opened.rules;
 
   const matches = [];
   for (const r of all) {
@@ -1312,11 +2222,9 @@ export function storeHubRule(
     env = process.env,
   } = {},
 ) {
-  const absHub = path.resolve(hubDir);
-  const manifest = loadHubManifest(absHub);
-  if (!manifest) {
-    return { ok: false, error: `${absHub} is not an initialized rulebook hub (${HUB_MANIFEST_FILE} missing)` };
-  }
+  const opened = openHubTarget(hubDir, { env });
+  if (!opened.ok) return opened;
+  const manifest = opened.manifest;
 
   let ruleRel;
   let fmData = {};
@@ -1369,6 +2277,115 @@ export function storeHubRule(
     };
   }
 
+  const fm = serializeFrontmatter(fmData, {
+    keyOrder: ['id', 'description', 'mode', 'paths', 'harnesses', 'priority', 'overrides', 'locked'],
+    alwaysQuoteKeys: new Set(['description', 'paths', 'overrides']),
+  });
+  const renderedRule = `${fm}\n${cleanBody}\n`;
+
+  if (opened.kind === 'stream') {
+    const existed = opened.snapshot.rulesByRel.has(ruleRel);
+    if (dryRun) {
+      return {
+        ok: true,
+        dryRun: true,
+        action: existed ? 'update' : 'create',
+        hubName: manifest.name,
+        hubDir: opened.hubDir,
+        transport: opened.transport,
+        targetPath: `rules/${ruleRel}`,
+        pack,
+        locked: Boolean(fmData.locked),
+        overrides: fmData.overrides ?? null,
+        wouldCommit: true,
+        wouldLinkLocal: Boolean(linkLocal && fromRepoRoot && fromRepoRule),
+      };
+    }
+
+    /** @type {Record<string, string>} */
+    const upserts = { [`rules/${ruleRel}`]: renderedRule };
+    let updatedPack = null;
+    if (pack) {
+      const packSlug = sanitizeHubName(pack);
+      const packRel = `packs/${packSlug}.json`;
+      const existingRaw = opened.snapshot.files[packRel];
+      const packObj = existingRaw
+        ? JSON.parse(existingRaw)
+        : {
+            name: packSlug,
+            description: packDescription || `Rules pack: ${packSlug}`,
+            extends: [],
+            rules: [],
+          };
+      if (Array.isArray(packExtends)) {
+        packObj.extends = [...new Set(packExtends.map(String))];
+      }
+      const rulesList = Array.isArray(packObj.rules) ? packObj.rules.map(toPosix) : [];
+      if (!rulesList.includes(ruleRel)) {
+        rulesList.push(ruleRel);
+        rulesList.sort();
+      }
+      packObj.rules = rulesList;
+      upserts[packRel] = `${JSON.stringify(packObj, null, 2)}\n`;
+      updatedPack = packSlug;
+    }
+
+    const nextSnap = buildVirtualHubSnapshot({
+      files: { ...opened.snapshot.files, ...upserts },
+      locator: opened.locator,
+      hubNameHint: manifest.name,
+    });
+    upserts['README.md'] = renderHubReadme(manifest, nextSnap.packsMap, nextSnap.rules, nextSnap.policies);
+
+    const defaultMsg = existed ? `fix(rules): update ${ruleRel}` : `feat(rules): add ${ruleRel}`;
+    const pushRes = pushHubChangesSync(
+      opened.locator,
+      { upserts, message: commitMessage || defaultMsg },
+      { currentSnapshot: opened.snapshot, env },
+    );
+    if (!pushRes.ok) return pushRes;
+
+    let linkedResult = null;
+    if (linkLocal && fromRepoRoot && fromRepoRule) {
+      const srcRel = normalizeRuleRelPath(fromRepoRule);
+      const srcAbs = resolveInside(rulesDir(fromRepoRoot), srcRel);
+      if (fs.existsSync(srcAbs)) fs.unlinkSync(srcAbs);
+
+      const projLoaded = loadConfig(fromRepoRoot);
+      const existingSub = (projLoaded.config.hubs || []).find((h) => h.name === manifest.name) || {};
+      const nextInclude = [...new Set([...(existingSub.include || []), ruleRel])].sort();
+      linkedResult = subscribeToHub({
+        repoRoot: fromRepoRoot,
+        scope: 'project',
+        hubName: manifest.name,
+        hubRemote: opened.remote,
+        packs: existingSub.packs || [],
+        include: nextInclude,
+        exclude: (existingSub.exclude || []).filter((e) => e !== ruleRel),
+        pull: true,
+        fetch: true,
+        env,
+      });
+    }
+
+    return {
+      ok: true,
+      action: existed ? 'updated' : 'created',
+      hubName: manifest.name,
+      hubDir: opened.hubDir,
+      transport: opened.transport,
+      streamedWrite: true,
+      targetPath: `rules/${ruleRel}`,
+      relPath: ruleRel,
+      pack: updatedPack,
+      locked: Boolean(fmData.locked),
+      overrides: fmData.overrides ?? null,
+      commit: { committed: true, commit: pushRes.revision, message: commitMessage || defaultMsg, url: pushRes.url },
+      linkedLocal: linkedResult,
+    };
+  }
+
+  const absHub = opened.hubDir;
   const destAbs = resolveInside(path.join(absHub, 'rules'), ruleRel);
   const existed = fs.existsSync(destAbs);
 
@@ -1387,12 +2404,8 @@ export function storeHubRule(
     };
   }
 
-  const fm = serializeFrontmatter(fmData, {
-    keyOrder: ['id', 'description', 'mode', 'paths', 'harnesses', 'priority', 'overrides', 'locked'],
-    alwaysQuoteKeys: new Set(['description', 'paths', 'overrides']),
-  });
   fs.mkdirSync(path.dirname(destAbs), { recursive: true });
-  fs.writeFileSync(destAbs, `${fm}\n${cleanBody}\n`, 'utf8');
+  fs.writeFileSync(destAbs, renderedRule, 'utf8');
 
   const touched = [`rules/${ruleRel}`, 'README.md'];
 
@@ -1428,8 +2441,9 @@ export function storeHubRule(
   }
 
   const allRules = loadCanonicalRulesFromDir(path.join(absHub, 'rules'), 'rules');
+  const allPolicies = loadHubPoliciesFromDir(absHub);
   const packsMap = loadRawPacks(absHub);
-  fs.writeFileSync(path.join(absHub, 'README.md'), renderHubReadme(manifest, packsMap, allRules), 'utf8');
+  fs.writeFileSync(path.join(absHub, 'README.md'), renderHubReadme(manifest, packsMap, allRules, allPolicies), 'utf8');
 
   const defaultMsg = existed ? `fix(rules): update ${ruleRel}` : `feat(rules): add ${ruleRel}`;
   const commitResult = commit
@@ -1474,6 +2488,757 @@ export function storeHubRule(
   };
 }
 
+/**
+ * Store or promote a canonical executable security policy (`policies/<id>.json`) into a centralized
+ * team or personal hub repository, assign it to an optional pack, refresh `README.md`, and auto-commit locally.
+ */
+export function storeHubPolicy(
+  hubDir,
+  {
+    id,
+    description = '',
+    locked = false,
+    harnesses = null,
+    rules = [],
+    pack = null,
+    packDescription = '',
+    packExtends = null,
+    fromScope = 'project',
+    fromRepoRoot = null,
+    fromPolicyId = null,
+    linkLocal = false,
+    commit = true,
+    commitMessage = null,
+    dryRun = false,
+    env = process.env,
+  } = {},
+) {
+  const opened = openHubTarget(hubDir, { env });
+  if (!opened.ok) return opened;
+  const manifest = opened.manifest;
+
+  let polDoc;
+  if (fromPolicyId) {
+    const loaded = loadCanonicalPolicies({
+      scope: fromScope,
+      repoRoot: fromScope === 'project' ? fromRepoRoot : null,
+      env,
+    });
+    const srcPol = (loaded.policies || []).find((p) => p.id === fromPolicyId && !p.fromHub);
+    if (!srcPol) {
+      return { ok: false, error: `Local ${fromScope} policy "${fromPolicyId}" not found` };
+    }
+    polDoc = {
+      version: POLICY_SCHEMA_VERSION,
+      id: sanitizeHubName(id || srcPol.id),
+      description: description || srcPol.description || '',
+      locked: locked !== undefined ? Boolean(locked) : Boolean(srcPol.locked),
+      ...(Array.isArray(harnesses) && harnesses.length > 0
+        ? { harnesses: [...new Set(harnesses)] }
+        : Array.isArray(srcPol.harnesses) && srcPol.harnesses.length > 0
+          ? { harnesses: [...new Set(srcPol.harnesses)] }
+          : {}),
+      rules: Array.isArray(rules) && rules.length > 0 ? rules : srcPol.rules,
+    };
+  } else {
+    const cleanId = sanitizeHubName(id || '');
+    const seen = new Set();
+    const dedupedRules = [];
+    for (const r of Array.isArray(rules) ? rules : []) {
+      const dec = (r && (normalizeDecision(r.decision) || r.decision)) || 'allow';
+      const sig = JSON.stringify({
+        kind: r?.kind,
+        pattern: r?.pattern,
+        host: r?.host,
+        protocol: r?.protocol,
+        name: r?.name,
+        paths: r?.paths,
+        decision: dec,
+      });
+      if (seen.has(sig)) continue;
+      seen.add(sig);
+      dedupedRules.push(r);
+    }
+    polDoc = {
+      version: POLICY_SCHEMA_VERSION,
+      id: cleanId,
+      description: String(description || ''),
+      locked: Boolean(locked),
+      ...(Array.isArray(harnesses) && harnesses.length > 0 ? { harnesses: [...new Set(harnesses)] } : {}),
+      rules: dedupedRules,
+    };
+  }
+
+  const polRel = `${polDoc.id}.json`;
+  const check = validatePolicyDocument(polDoc, `policies/${polRel}`);
+  if (!check.ok) {
+    return { ok: false, errors: check.errors, warnings: check.warnings };
+  }
+
+  if (opened.kind === 'stream') {
+    const existed = opened.snapshot.policiesByRel.has(polRel);
+    if (dryRun) {
+      return {
+        ok: true,
+        dryRun: true,
+        action: existed ? 'update' : 'create',
+        hubName: manifest.name,
+        hubDir: opened.hubDir,
+        transport: opened.transport,
+        targetPath: `policies/${polRel}`,
+        policy: polDoc,
+        pack,
+      };
+    }
+
+    /** @type {Record<string, string>} */
+    const upserts = { [`policies/${polRel}`]: `${JSON.stringify(polDoc, null, 2)}\n` };
+    let updatedPack = null;
+    if (pack) {
+      const packSlug = sanitizeHubName(pack);
+      const packRel = `packs/${packSlug}.json`;
+      const existingRaw = opened.snapshot.files[packRel];
+      const packObj = existingRaw
+        ? JSON.parse(existingRaw)
+        : {
+            name: packSlug,
+            description: packDescription || `Rules & policies pack: ${packSlug}`,
+            extends: [],
+            rules: [],
+            policies: [],
+          };
+      if (Array.isArray(packExtends)) {
+        packObj.extends = [...new Set(packExtends.map(String))];
+      }
+      const polList = Array.isArray(packObj.policies) ? packObj.policies.map(String) : [];
+      if (!polList.includes(polRel)) {
+        polList.push(polRel);
+        polList.sort();
+      }
+      packObj.policies = polList;
+      upserts[packRel] = `${JSON.stringify(packObj, null, 2)}\n`;
+      updatedPack = packSlug;
+    }
+
+    const nextSnap = buildVirtualHubSnapshot({
+      files: { ...opened.snapshot.files, ...upserts },
+      locator: opened.locator,
+      hubNameHint: manifest.name,
+    });
+    upserts['README.md'] = renderHubReadme(manifest, nextSnap.packsMap, nextSnap.rules, nextSnap.policies);
+
+    const defaultMsg = existed ? `fix(policies): update ${polRel}` : `feat(policies): add ${polRel}`;
+    const pushRes = pushHubChangesSync(
+      opened.locator,
+      { upserts, message: commitMessage || defaultMsg },
+      { currentSnapshot: opened.snapshot, env },
+    );
+    if (!pushRes.ok) return pushRes;
+
+    let linkedResult = null;
+    if (linkLocal && fromPolicyId) {
+      removePolicy(fromPolicyId, {
+        scope: fromScope,
+        repoRoot: fromScope === 'project' ? fromRepoRoot : null,
+        env,
+      });
+      const isGlobalScope = fromScope === 'global';
+      const loadedCfg = isGlobalScope ? loadGlobalConfig(env) : loadConfig(fromRepoRoot);
+      const subs = isGlobalScope ? loadedCfg.config.global.hubs || [] : loadedCfg.config.hubs || [];
+      const existingSub = subs.find((h) => h.name === manifest.name) || {};
+      const nextPacks = updatedPack
+        ? [...new Set([...(existingSub.packs || []), updatedPack])]
+        : existingSub.packs || [];
+      const nextInclude = !updatedPack
+        ? [...new Set([...(existingSub.include || []), `policies/${polRel}`])]
+        : existingSub.include || [];
+      linkedResult = subscribeToHub({
+        repoRoot: isGlobalScope ? null : fromRepoRoot,
+        scope: fromScope,
+        hubName: manifest.name,
+        hubRemote: opened.remote,
+        packs: nextPacks,
+        include: nextInclude,
+        exclude: existingSub.exclude || [],
+        pull: true,
+        fetch: true,
+        env,
+      });
+    }
+
+    return {
+      ok: true,
+      action: existed ? 'updated' : 'created',
+      hubName: manifest.name,
+      hubDir: opened.hubDir,
+      transport: opened.transport,
+      streamedWrite: true,
+      targetPath: `policies/${polRel}`,
+      policyId: polDoc.id,
+      pack: updatedPack,
+      locked: polDoc.locked,
+      commit: { committed: true, commit: pushRes.revision, message: commitMessage || defaultMsg, url: pushRes.url },
+      linkedLocal: linkedResult,
+    };
+  }
+
+  const absHub = opened.hubDir;
+  const destAbs = resolveInside(path.join(absHub, 'policies'), polRel);
+  const existed = fs.existsSync(destAbs);
+
+  if (dryRun) {
+    return {
+      ok: true,
+      dryRun: true,
+      action: existed ? 'update' : 'create',
+      hubName: manifest.name,
+      hubDir: absHub,
+      targetPath: `policies/${polRel}`,
+      policy: polDoc,
+      pack,
+    };
+  }
+
+  fs.mkdirSync(path.dirname(destAbs), { recursive: true });
+  fs.writeFileSync(destAbs, `${JSON.stringify(polDoc, null, 2)}\n`, 'utf8');
+  const touched = [`policies/${polRel}`, 'README.md'];
+
+  let updatedPack = null;
+  if (pack) {
+    const packSlug = sanitizeHubName(pack);
+    const packRel = `packs/${packSlug}.json`;
+    const packAbs = resolveInside(absHub, packRel);
+    const packObj = fs.existsSync(packAbs)
+      ? JSON.parse(fs.readFileSync(packAbs, 'utf8'))
+      : {
+          name: packSlug,
+          description: packDescription || `Rules & policies pack: ${packSlug}`,
+          extends: [],
+          rules: [],
+          policies: [],
+        };
+    if (Array.isArray(packExtends)) {
+      packObj.extends = [...new Set(packExtends.map(String))];
+    }
+    const polList = Array.isArray(packObj.policies) ? packObj.policies.map(String) : [];
+    if (!polList.includes(polRel)) {
+      polList.push(polRel);
+      polList.sort();
+    }
+    packObj.policies = polList;
+    fs.mkdirSync(path.dirname(packAbs), { recursive: true });
+    fs.writeFileSync(packAbs, `${JSON.stringify(packObj, null, 2)}\n`, 'utf8');
+    touched.push(packRel);
+    updatedPack = packSlug;
+  }
+
+  const allRules = loadCanonicalRulesFromDir(path.join(absHub, 'rules'), 'rules');
+  const allPolicies = loadHubPoliciesFromDir(absHub);
+  const packsMap = loadRawPacks(absHub);
+  fs.writeFileSync(path.join(absHub, 'README.md'), renderHubReadme(manifest, packsMap, allRules, allPolicies), 'utf8');
+
+  const defaultMsg = existed ? `fix(policies): update ${polRel}` : `feat(policies): add ${polRel}`;
+  const commitResult = commit
+    ? gitAutoCommit(absHub, touched, commitMessage || defaultMsg, env)
+    : { committed: false, reason: 'commit disabled' };
+
+  let linkedResult = null;
+  if (linkLocal && fromPolicyId) {
+    removePolicy(fromPolicyId, {
+      scope: fromScope,
+      repoRoot: fromScope === 'project' ? fromRepoRoot : null,
+      env,
+    });
+    const isGlobalScope = fromScope === 'global';
+    const loadedCfg = isGlobalScope ? loadGlobalConfig(env) : loadConfig(fromRepoRoot);
+    const subs = isGlobalScope ? loadedCfg.config.global.hubs || [] : loadedCfg.config.hubs || [];
+    const existingSub = subs.find((h) => h.name === manifest.name) || {};
+    const nextPacks = updatedPack
+      ? [...new Set([...(existingSub.packs || []), updatedPack])]
+      : existingSub.packs || [];
+    const nextInclude = !updatedPack
+      ? [...new Set([...(existingSub.include || []), `policies/${polRel}`])]
+      : existingSub.include || [];
+    linkedResult = subscribeToHub({
+      repoRoot: isGlobalScope ? null : fromRepoRoot,
+      scope: fromScope,
+      hubName: manifest.name,
+      hubPath: absHub,
+      packs: nextPacks,
+      include: nextInclude,
+      exclude: existingSub.exclude || [],
+      pull: true,
+      env,
+    });
+  }
+
+  return {
+    ok: true,
+    action: existed ? 'updated' : 'created',
+    hubName: manifest.name,
+    hubDir: absHub,
+    targetPath: `policies/${polRel}`,
+    policyId: polDoc.id,
+    pack: updatedPack,
+    locked: polDoc.locked,
+    commit: commitResult,
+    linkedLocal: linkedResult,
+  };
+}
+
+/**
+ * Export a single user's personal global rules (`~/.config/rulebook/rules/`) and optional executable
+ * policies (`~/.config/rulebook/policies/`) into a dedicated personal GitHub hub repository,
+ * auto-commit locally, back up global files, and link `global.hubs[]` for multi-machine sync.
+ */
+export function exportGlobalToHub(
+  hubDir,
+  {
+    name = null,
+    description = 'Personal cross-harness rules and security policies synced across machines via Rulebook.',
+    remote = null,
+    transport = null,
+    defaultBranch = 'main',
+    pack = 'personal',
+    includePolicies = true,
+    policyIds = null,
+    linkGlobal = true,
+    commit = true,
+    dryRun = false,
+    env = process.env,
+  } = {},
+) {
+  const streamTarget =
+    (!hubDir && remote && isStreamableRemote(remote, { transportHint: transport, env }) ? remote : null) ||
+    (hubDir && isStreamableRemote(hubDir, { transportHint: transport, env }) ? hubDir : null);
+  const streamLocator = streamTarget ? parseHubLocator(streamTarget, { ref: defaultBranch, transportHint: transport, env }) : null;
+  const absHub = streamLocator ? null : path.resolve(hubDir);
+  const hubName = sanitizeHubName(name || (absHub ? path.basename(absHub) : streamLocator?.hubNameHint || 'personal-hub'));
+  const packSlug = sanitizeHubName(pack || 'personal');
+
+  const gRulesDir = globalRulesDir(env);
+  const allLocalGlobalRules = loadCanonicalRulesFromDir(gRulesDir, gRulesDir).filter((r) => !r.fromHub);
+  const isUntouchedStarter = (r) =>
+    r.relPath === 'core.md' &&
+    r.body.includes("Keep global always-on instructions concise — they share Antigravity's 20,000-token rules budget");
+  const hasCustomRules = allLocalGlobalRules.some((r) => !isUntouchedStarter(r));
+  const localGlobalRules = hasCustomRules
+    ? allLocalGlobalRules.filter((r) => !isUntouchedStarter(r))
+    : allLocalGlobalRules;
+  const untouchedStarterRules = hasCustomRules ? allLocalGlobalRules.filter(isUntouchedStarter) : [];
+  const gPolicies = includePolicies
+    ? (loadCanonicalPolicies({ scope: 'global', env }).policies || []).filter(
+        (p) => !p.fromHub && (!Array.isArray(policyIds) || policyIds.includes(p.id)),
+      )
+    : [];
+
+  const plannedRules = localGlobalRules.map((r) => ({
+    sourceAbs: r.absPath,
+    sourceRel: r.relPath,
+    hubRel: r.relPath.includes('/') ? r.relPath : `personal/${r.relPath}`,
+    mode: r.frontmatter.mode || 'always',
+    harnesses: r.frontmatter.harnesses || null,
+    bytes: r.bytes,
+    frontmatter: r.frontmatter,
+    body: r.body,
+  }));
+
+  const plannedPolicies = gPolicies.map((p) => ({
+    sourceAbs: p.absPath,
+    id: p.id,
+    hubRel: `${p.id}.json`,
+    ruleCount: p.rules.length,
+    locked: p.locked,
+    description: p.description,
+    harnesses: p.harnesses,
+    rules: p.rules,
+  }));
+
+  if (dryRun) {
+    return {
+      ok: true,
+      dryRun: true,
+      hubName,
+      hubDir: absHub || streamLocator?.canonical || null,
+      transport: streamLocator?.transport || 'local',
+      remote: remote || streamTarget,
+      pack: packSlug,
+      plannedRuleCount: plannedRules.length,
+      plannedPolicyCount: plannedPolicies.length,
+      plannedRules: plannedRules.map((r) => ({
+        from: r.sourceRel,
+        to: `rules/${r.hubRel}`,
+        mode: r.mode,
+        harnesses: r.harnesses,
+        bytes: r.bytes,
+      })),
+      plannedPolicies: plannedPolicies.map((p) => ({
+        from: `${p.id}.json`,
+        to: `policies/${p.hubRel}`,
+        ruleCount: p.ruleCount,
+      })),
+      wouldLinkGlobal: Boolean(linkGlobal),
+    };
+  }
+
+  // Cloneless streaming export directly to GitHub / Gist / GitLab / SSH / Google Drive / S3 / R2 without creating any local clone
+  if (streamLocator) {
+    /** @type {Record<string, string>} */
+    const upserts = {};
+    const packRuleRels = [];
+    for (const r of plannedRules) {
+      const cleanFm = { ...r.frontmatter };
+      delete cleanFm.overrides;
+      const fm = serializeFrontmatter(cleanFm, {
+        keyOrder: ['id', 'description', 'mode', 'paths', 'harnesses', 'priority', 'overrides', 'locked'],
+        alwaysQuoteKeys: new Set(['description', 'paths', 'overrides']),
+      });
+      upserts[`rules/${r.hubRel}`] = `${fm}\n${r.body}\n`;
+      packRuleRels.push(r.hubRel);
+    }
+
+    const packPolicyRels = [];
+    for (const p of plannedPolicies) {
+      const doc = {
+        version: POLICY_SCHEMA_VERSION,
+        id: p.id,
+        description: p.description,
+        locked: Boolean(p.locked),
+        ...(Array.isArray(p.harnesses) && p.harnesses.length > 0 ? { harnesses: p.harnesses } : {}),
+        rules: p.rules,
+      };
+      upserts[`policies/${p.hubRel}`] = `${JSON.stringify(doc, null, 2)}\n`;
+      packPolicyRels.push(p.hubRel);
+    }
+
+    const manifestObj = formatHubManifestObject({
+      name: hubName,
+      description,
+      defaultPacks: [packSlug],
+      requiredPacks: [],
+      extends: [],
+    });
+    upserts[HUB_MANIFEST_FILE] = `${JSON.stringify(manifestObj, null, 2)}\n`;
+    upserts[`packs/${packSlug}.json`] = `${JSON.stringify(
+      {
+        name: packSlug,
+        description: `Personal shared rules and policies (${hubName})`,
+        extends: [],
+        rules: [...new Set(packRuleRels)].sort(),
+        ...(packPolicyRels.length > 0 ? { policies: [...new Set(packPolicyRels)].sort() } : {}),
+      },
+      null,
+      2,
+    )}\n`;
+
+    const virtualSnap = buildVirtualHubSnapshot({
+      files: upserts,
+      locator: streamLocator,
+      hubNameHint: hubName,
+    });
+    upserts['README.md'] = renderHubReadme(manifestObj, virtualSnap.packsMap, virtualSnap.rules, virtualSnap.policies);
+
+    const pushRes = pushHubChangesSync(
+      streamLocator,
+      {
+        upserts,
+        message: `feat(personal): sync global rules and policies into ${hubName}`,
+        branch: defaultBranch,
+      },
+      { env },
+    );
+    if (!pushRes.ok) return pushRes;
+
+    registerHub({
+      name: hubName,
+      remote: streamTarget,
+      transport: streamLocator.transport,
+      defaultBranch,
+      env,
+    });
+
+    let backup = null;
+    let subscription = null;
+    if (linkGlobal) {
+      const filesToBackup = [
+        ...plannedRules.map((r) => r.sourceAbs),
+        ...plannedPolicies.map((p) => p.sourceAbs),
+      ].filter(Boolean);
+      backup = createBackupSnapshot({
+        scope: 'global',
+        files: filesToBackup,
+        reason: 'export-personal-hub-stream',
+        env,
+      });
+      for (const r of plannedRules) {
+        if (fs.existsSync(r.sourceAbs)) {
+          fs.unlinkSync(r.sourceAbs);
+          removeEmptyParentDirs(path.dirname(r.sourceAbs), [gRulesDir]);
+        }
+      }
+      for (const st of untouchedStarterRules) {
+        if (fs.existsSync(st.absPath)) fs.unlinkSync(st.absPath);
+      }
+      for (const p of plannedPolicies) {
+        if (p.sourceAbs && fs.existsSync(p.sourceAbs)) {
+          fs.unlinkSync(p.sourceAbs);
+        }
+      }
+      subscription = subscribeToHub({
+        scope: 'global',
+        hubName,
+        hubRemote: streamTarget,
+        transport: streamLocator.transport,
+        packs: [packSlug],
+        pull: true,
+        fetch: true,
+        env,
+      });
+    }
+
+    return {
+      ok: subscription ? subscription.ok : true,
+      dryRun: false,
+      hubName,
+      hubDir: streamLocator.canonical,
+      transport: streamLocator.transport,
+      streamedWrite: true,
+      pack: packSlug,
+      exportedRules: plannedRules.map((r) => `rules/${r.hubRel}`),
+      exportedPolicies: plannedPolicies.map((p) => `policies/${p.hubRel}`),
+      commit: { committed: true, commit: pushRes.revision, url: pushRes.url },
+      backupId: backup?.backupId || null,
+      linkedGlobal: subscription,
+    };
+  }
+
+  // 1. Initialize or load the personal hub repository
+  initHub(absHub, {
+    name: hubName,
+    description,
+    remote: remote || undefined,
+    defaultBranch,
+    gitInit: true,
+    commit: false,
+    register: true,
+    env,
+  });
+
+  if (remote && isGitRepo(absHub)) {
+    const curOrigin = tryGit(absHub, ['remote', 'get-url', 'origin'], env);
+    if (!curOrigin) {
+      tryGit(absHub, ['remote', 'add', 'origin', remote], env);
+    } else if (curOrigin !== remote) {
+      tryGit(absHub, ['remote', 'set-url', 'origin', remote], env);
+    }
+    registerHub({ name: hubName, hubPath: absHub, remote, defaultBranch, env });
+  }
+
+  const touched = [HUB_MANIFEST_FILE, 'README.md', `packs/${packSlug}.json`];
+
+  // Remove starter global/core.md if initHub just created placeholder boilerplate and we have real personal rules
+  const starterCore = path.join(absHub, 'rules', 'global', 'core.md');
+  if (plannedRules.length > 0 && fs.existsSync(starterCore)) {
+    const rawCore = fs.readFileSync(starterCore, 'utf8');
+    if (rawCore.includes('Add organization- or personal-wide invariants here.')) {
+      fs.unlinkSync(starterCore);
+      const basePackFile = path.join(absHub, 'packs', 'base.json');
+      if (fs.existsSync(basePackFile)) {
+        fs.unlinkSync(basePackFile);
+        touched.push('packs/base.json');
+      }
+      touched.push('rules/global/core.md');
+    }
+  }
+
+  // 2. Write personal rules & policies into the hub
+  const packRuleRels = [];
+  for (const r of plannedRules) {
+    const dest = resolveInside(path.join(absHub, 'rules'), r.hubRel);
+    fs.mkdirSync(path.dirname(dest), { recursive: true });
+    const cleanFm = { ...r.frontmatter };
+    delete cleanFm.overrides;
+    const fm = serializeFrontmatter(cleanFm, {
+      keyOrder: ['id', 'description', 'mode', 'paths', 'harnesses', 'priority', 'overrides', 'locked'],
+      alwaysQuoteKeys: new Set(['description', 'paths', 'overrides']),
+    });
+    fs.writeFileSync(dest, `${fm}\n${r.body}\n`, 'utf8');
+    packRuleRels.push(r.hubRel);
+    touched.push(`rules/${r.hubRel}`);
+  }
+
+  const packPolicyRels = [];
+  for (const p of plannedPolicies) {
+    const dest = resolveInside(path.join(absHub, 'policies'), p.hubRel);
+    fs.mkdirSync(path.dirname(dest), { recursive: true });
+    const doc = {
+      version: POLICY_SCHEMA_VERSION,
+      id: p.id,
+      description: p.description,
+      locked: Boolean(p.locked),
+      ...(Array.isArray(p.harnesses) && p.harnesses.length > 0 ? { harnesses: p.harnesses } : {}),
+      rules: p.rules,
+    };
+    fs.writeFileSync(dest, `${JSON.stringify(doc, null, 2)}\n`, 'utf8');
+    packPolicyRels.push(p.hubRel);
+    touched.push(`policies/${p.hubRel}`);
+  }
+
+  // 3. Write personal pack & update defaultPacks in rulebook-hub.json
+  const packFile = path.join(absHub, 'packs', `${packSlug}.json`);
+  const existingPack = fs.existsSync(packFile) ? JSON.parse(fs.readFileSync(packFile, 'utf8')) : null;
+  const mergedRules = [...new Set([...(existingPack?.rules || []), ...packRuleRels])].sort();
+  const mergedPolicies = [...new Set([...(existingPack?.policies || []), ...packPolicyRels])].sort();
+  fs.mkdirSync(path.dirname(packFile), { recursive: true });
+  fs.writeFileSync(
+    packFile,
+    `${JSON.stringify(
+      {
+        name: packSlug,
+        description: existingPack?.description || `Personal shared rules and policies (${hubName})`,
+        extends: existingPack?.extends || [],
+        rules: mergedRules,
+        ...(mergedPolicies.length > 0 ? { policies: mergedPolicies } : {}),
+      },
+      null,
+      2,
+    )}\n`,
+    'utf8',
+  );
+
+  const curManifest = loadHubManifest(absHub);
+  const savedManifest = writeHubManifest(absHub, {
+    ...curManifest,
+    description: curManifest?.description || description,
+    defaultPacks: [packSlug],
+  });
+
+  const allRules = loadCanonicalRulesFromDir(path.join(absHub, 'rules'), 'rules');
+  const allPolicies = loadHubPoliciesFromDir(absHub);
+  const packsMap = loadRawPacks(absHub);
+  fs.writeFileSync(path.join(absHub, 'README.md'), renderHubReadme(savedManifest, packsMap, allRules, allPolicies), 'utf8');
+
+  const commitResult = commit
+    ? gitAutoCommit(absHub, [...new Set(touched)], `feat(personal): sync global rules and policies into ${hubName}`, env)
+    : { committed: false, reason: 'commit disabled' };
+
+  // 4. Snapshot global local files, remove promoted copies, and subscribe global.hubs[] to personal hub
+  let backup = null;
+  let subscription = null;
+  if (linkGlobal) {
+    const filesToBackup = [
+      ...plannedRules.map((r) => r.sourceAbs),
+      ...plannedPolicies.map((p) => p.sourceAbs),
+    ].filter(Boolean);
+    backup = createBackupSnapshot({
+      scope: 'global',
+      files: filesToBackup,
+      reason: 'export-personal-hub',
+      env,
+    });
+    for (const r of plannedRules) {
+      if (fs.existsSync(r.sourceAbs)) {
+        fs.unlinkSync(r.sourceAbs);
+        removeEmptyParentDirs(path.dirname(r.sourceAbs), [gRulesDir]);
+      }
+    }
+    for (const st of untouchedStarterRules) {
+      if (fs.existsSync(st.absPath)) fs.unlinkSync(st.absPath);
+    }
+    for (const p of plannedPolicies) {
+      if (p.sourceAbs && fs.existsSync(p.sourceAbs)) {
+        fs.unlinkSync(p.sourceAbs);
+      }
+    }
+    subscription = subscribeToHub({
+      scope: 'global',
+      hubName,
+      hubPath: absHub,
+      hubRemote: remote || tryGit(absHub, ['remote', 'get-url', 'origin'], env) || null,
+      packs: [packSlug],
+      pull: true,
+      env,
+    });
+  }
+
+  return {
+    ok: subscription ? subscription.ok : true,
+    dryRun: false,
+    hubName,
+    hubDir: absHub,
+    pack: packSlug,
+    exportedRules: plannedRules.map((r) => `rules/${r.hubRel}`),
+    exportedPolicies: plannedPolicies.map((p) => `policies/${p.hubRel}`),
+    commit: commitResult,
+    backupId: backup?.backupId || null,
+    linkedGlobal: subscription,
+  };
+}
+
+/**
+ * Push committed changes in a local personal or team Rulebook hub repository to its git remote.
+ */
+export function pushHub(
+  hubDir,
+  { remoteName = 'origin', branch = null, setUpstream = true, dryRun = false, env = process.env } = {},
+) {
+  if (typeof hubDir === 'string' && (hubDir.startsWith('stream://') || isStreamableRemote(hubDir, { env }))) {
+    return {
+      ok: true,
+      alreadyPushed: true,
+      streamedWrite: true,
+      hubDir,
+      message: 'Cloneless streamed hubs commit directly to the remote transport on store/export; no separate git push is needed.',
+    };
+  }
+  const absHub = path.resolve(hubDir);
+  if (!isGitRepo(absHub)) {
+    return { ok: false, error: `Hub directory "${absHub}" is not a git repository` };
+  }
+  const remoteUrl = tryGit(absHub, ['remote', 'get-url', remoteName], env);
+  if (!remoteUrl) {
+    return {
+      ok: false,
+      error: `Hub "${absHub}" has no git remote "${remoteName}" configured. Add a GitHub remote URL first.`,
+    };
+  }
+  const activeBranch = branch || tryGit(absHub, ['symbolic-ref', '--short', 'HEAD'], env) || 'main';
+  const commit = tryGit(absHub, ['rev-parse', '--short', 'HEAD'], env);
+  const args = ['push', ...(setUpstream ? ['-u'] : []), remoteName, activeBranch];
+
+  if (dryRun) {
+    return {
+      ok: true,
+      dryRun: true,
+      hubDir: absHub,
+      remote: remoteUrl,
+      branch: activeBranch,
+      commit,
+      command: `git ${args.join(' ')}`,
+    };
+  }
+
+  try {
+    git(absHub, args, env);
+    return {
+      ok: true,
+      dryRun: false,
+      hubDir: absHub,
+      remote: remoteUrl,
+      branch: activeBranch,
+      commit,
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      hubDir: absHub,
+      remote: remoteUrl,
+      branch: activeBranch,
+      error: err.stderr?.toString().trim() || err.message,
+    };
+  }
+}
+
 function upsertHubListEntry(currentList, sub, { replace = false, before = null, after = null, position = null } = {}) {
   if (replace) return [sub];
   const list = [...(currentList || [])];
@@ -1516,6 +3281,7 @@ export function subscribeToHub({
   hubName = null,
   hubPath = null,
   hubRemote = null,
+  transport = null,
   ref = null,
   packs = [],
   include = [],
@@ -1529,25 +3295,83 @@ export function subscribeToHub({
   fetch = false,
   env = process.env,
 } = {}) {
-  const resolved = resolveHub({ repoRoot, hubName, hubPath, hubRemote, ref, fetch, env });
+  const resolved = resolveHub({ repoRoot, hubName, hubPath, hubRemote, transport, ref, fetch, env });
   if (!resolved.ok) return resolved;
 
-  if (hubPath) {
+  if (hubPath && resolved.sourceType === 'local') {
     registerHub({
       name: resolved.name,
       hubPath: resolved.dir,
       remote: resolved.remote || undefined,
       env,
     });
+  } else if (resolved.sourceType === 'stream' && resolved.remote) {
+    registerHub({
+      name: resolved.name,
+      remote: resolved.remote,
+      transport: transport || undefined,
+      env,
+    });
+  }
+
+  // Write-time auto-optimization: move unequivocal pack names mistakenly placed in `include[]` (project scope)
+  // and strip redundant `include[]` entries already covered by requested `packs[]`.
+  const autoOptimized = [];
+  const nextPacks = [...new Set((packs || []).map(String))];
+  const nextIncludes = [];
+  const rawPacks = resolved.snapshot
+    ? resolved.snapshot.packsMap
+    : resolved.dir && fs.existsSync(resolved.dir)
+      ? loadRawPacks(resolved.dir)
+      : null;
+  const hubRules = resolved.snapshot
+    ? resolved.snapshot.rules
+    : resolved.dir && fs.existsSync(resolved.dir)
+      ? loadCanonicalRulesFromDir(path.join(resolved.dir, 'rules'), 'rules')
+      : null;
+  if (rawPacks && hubRules) {
+    const ruleRelSet = new Set(hubRules.map((r) => r.relPath));
+    const coveredByPacks = new Set();
+    for (const pName of nextPacks) {
+      if (!rawPacks.has(pName)) continue;
+      try {
+        for (const r of resolvePackRules(rawPacks, pName)) coveredByPacks.add(r);
+      } catch {
+        // handled by pullHubRules
+      }
+    }
+    for (const rawInc of include || []) {
+      const cleanInc = toPosix(String(rawInc)).replace(/^rules\//, '');
+      const withMd = cleanInc.endsWith('.md') ? cleanInc : `${cleanInc}.md`;
+      const stem = cleanInc.replace(/^packs\//, '').replace(/\.(md|json)$/i, '');
+      if (ruleRelSet.has(cleanInc) || ruleRelSet.has(withMd)) {
+        const matched = ruleRelSet.has(cleanInc) ? cleanInc : withMd;
+        if (coveredByPacks.has(matched)) {
+          autoOptimized.push(`Dropped redundant include "${rawInc}" (already covered by packs [${nextPacks.join(', ')}])`);
+          continue;
+        }
+        nextIncludes.push(cleanInc);
+      } else if (scope === 'project' && rawPacks.has(stem)) {
+        if (!nextPacks.includes(stem)) nextPacks.push(stem);
+        autoOptimized.push(`Auto-moved hub pack "${stem}" from include[] to packs[]`);
+      } else {
+        nextIncludes.push(cleanInc);
+      }
+    }
+  } else {
+    for (const rawInc of include || []) {
+      nextIncludes.push(toPosix(String(rawInc)).replace(/^rules\//, ''));
+    }
   }
 
   const sub = normalizeHubSubscription({
     enabled: true,
     name: resolved.name,
     ...(resolved.remote ? { remote: resolved.remote } : {}),
+    ...(transport ? { transport } : {}),
     ...(ref ? { ref } : {}),
-    packs,
-    include: include.map((p) => toPosix(p).replace(/^rules\//, '')),
+    packs: nextPacks,
+    include: nextIncludes,
     exclude: exclude.map((p) => toPosix(p).replace(/^rules\//, '')),
   });
 
@@ -1580,7 +3404,7 @@ export function subscribeToHub({
     nextHubs = upsertHubListEntry(loaded.config.hubs, sub, { replace, before, after, position });
     saveProjectConfig(repoRoot, { ...loaded.config, hubs: nextHubs });
 
-    if (hubPath && isAbsoluteOrHomePath(hubPath)) {
+    if (hubPath && isAbsoluteOrHomePath(hubPath) && resolved.sourceType === 'local') {
       const local = loadProjectLocalConfig(repoRoot).data;
       const nextLocalPaths = { ...(local.hubLocalPaths || {}), [resolved.name]: resolved.dir };
       saveProjectLocalConfig(repoRoot, { ...local, hubLocalPaths: nextLocalPaths });
@@ -1591,12 +3415,24 @@ export function subscribeToHub({
     ? pullHubRules({ repoRoot, scope, check: false, force, fetch: false, env })
     : null;
 
+  recordHub({
+    name: resolved.name,
+    hubDir: resolved.dir,
+    remote: sub.remote || null,
+    subscriber: scope === 'global' ? 'global' : repoRoot,
+    env,
+  });
+  if (scope !== 'global' && repoRoot) {
+    recordWorkspace(repoRoot, { env });
+  }
+
   return {
     ok: pullResult ? pullResult.ok : true,
     scope,
     subscription: sub,
     hubs: nextHubs,
     hubDir: resolved.dir,
+    ...(autoOptimized.length > 0 ? { autoOptimized } : {}),
     pull: pullResult,
   };
 }
@@ -1776,6 +3612,7 @@ export function pullHubRules({
     graph = resolveHubGraph({
       subscriptions: enabledSubs,
       repoRoot: isGlobal ? null : repoRoot,
+      allowGlobalLockedExcludes: !isGlobal,
       fetch,
       env,
     });
@@ -1877,7 +3714,8 @@ export function pullHubRules({
     const item = desiredFiles.get(matRel);
     nextFilesRecord[matRel] = {
       hub: item.originHub,
-      source: `rules/${item.hubRel}`,
+      source: item.kind === 'policy' ? `policies/${item.hubRel}` : `rules/${item.hubRel}`,
+      kind: item.kind || 'rule',
       sha256: item.sha,
       locked: Boolean(item.locked),
       viaHubs: [...item.viaHubs].sort(),
@@ -1904,6 +3742,7 @@ export function pullHubRules({
     nextHubsReport[name] = {
       ...portableEntry,
       sourceType: node.sourceType,
+      transport: node.transport || (node.sourceType === 'local' ? 'local' : 'git'),
     };
   }
 
@@ -2074,6 +3913,10 @@ export function getRulebookStatus(repoRoot = null, env = process.env) {
       ? pullHubRules({ repoRoot: absRepo, scope: 'project', check: true, env })
       : null;
     const projLock = readHubLockAt(hubLockPath(absRepo));
+
+    if (projLoaded.exists && projLoaded.config.initialized !== false) {
+      recordWorkspace(absRepo, { env });
+    }
 
     project = {
       repoRoot: absRepo,

@@ -1,11 +1,11 @@
 {
   "name": "rulebook",
-  "description": "Canonical cross-harness rules manager for Claude Code, OpenAI Codex, and Google Antigravity. Supports project (.rules/) and global (~/.config/rulebook/) installations, optional centralized rulebook hub repositories with pack subscriptions and auto-commit storage, zero-double-loading native projections, and bundled per-provider rules and plugin reference docs served via MCP.",
+  "description": "Canonical cross-harness rules, executable security policies, cloneless multi-provider hubs, optimization wizard, and interactive Network Studio.",
   "author": {
     "name": "ryanhelms"
   },
   "repository": "https://github.com/ryanhelms/rulebook",
-  "homepage": "https://github.com/ryanhelms/rulebook",
+  "homepage": "https://rulebook.helms.ai",
   "license": "MIT",
   "keywords": [
     "rules",
@@ -14,8 +14,23 @@
     "codex",
     "antigravity",
     "cross-harness",
+    "mods",
+    "mcp-apps",
     "mcp"
   ],
   "skills": "./skills/",
-  "mcpServers": "./.mcp.json"
+  "mcpServers": "./.mcp.json",
+  "agents": [
+    "./claude-agents/rulebook-curator.md"
+  ],
+  "network": {
+    "hosts": [
+      "api.github.com",
+      "codeload.github.com",
+      "gitlab.com",
+      "www.googleapis.com",
+      "drive.google.com"
+    ]
+  },
+  "types": "./types/index.d.ts"
 }

@@ -1,0 +1,11 @@
+{
+  "name": "rulebook",
+  "displayName": "Rulebook",
+  "version": "0.7.0",
+  "description": "Canonical cross-harness rules, executable security policies, cloneless multi-provider hubs, optimization wizard, and interactive Network Dashboard.",
+  "author": {
+    "name": "ryanhelms"
+  },
+  "repository": "https://github.com/ryanhelms/rulebook",
+  "license": "MIT"
+}

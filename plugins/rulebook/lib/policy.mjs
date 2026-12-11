@@ -826,13 +826,33 @@ export function upsertPolicy({
   env = process.env,
 }) {
   const dir = scope === 'global' ? globalPoliciesDir(env) : policiesDir(repoRoot);
+  // Write-time auto-deduplication of identical policy rules
+  const seenSigs = new Set();
+  const dedupedRules = [];
+  for (const r of Array.isArray(rules) ? rules : []) {
+    const normDec = (r && (normalizeDecision(r.decision) || r.decision)) || 'allow';
+    const sig = JSON.stringify({
+      kind: r?.kind,
+      pattern: r?.pattern,
+      host: r?.host,
+      protocol: r?.protocol,
+      name: r?.name,
+      paths: r?.paths,
+      decision: normDec,
+    });
+    if (seenSigs.has(sig)) continue;
+    seenSigs.add(sig);
+    dedupedRules.push(r);
+  }
+  const autoDeduplicated = Array.isArray(rules) ? rules.length - dedupedRules.length : 0;
+
   const doc = {
     version: POLICY_SCHEMA_VERSION,
     id: String(id || '').trim().toLowerCase().replace(/[^a-z0-9._-]+/g, '-'),
     description: String(description || ''),
     locked: Boolean(locked),
-    ...(Array.isArray(harnesses) && harnesses.length > 0 ? { harnesses } : {}),
-    rules,
+    ...(Array.isArray(harnesses) && harnesses.length > 0 ? { harnesses: [...new Set(harnesses)] } : {}),
+    rules: dedupedRules,
   };
   const check = validatePolicyDocument(doc, `${doc.id}.json`);
   if (!check.ok) return { ok: false, errors: check.errors, warnings: check.warnings };
@@ -841,7 +861,14 @@ export function upsertPolicy({
   const file = path.join(dir, `${doc.id}.json`);
   const existed = fs.existsSync(file);
   fs.writeFileSync(file, `${JSON.stringify(doc, null, 2)}\n`, 'utf8');
-  return { ok: true, action: existed ? 'updated' : 'created', id: doc.id, file, policy: doc };
+  return {
+    ok: true,
+    action: existed ? 'updated' : 'created',
+    id: doc.id,
+    file,
+    policy: doc,
+    ...(autoDeduplicated > 0 ? { autoOptimized: [`Removed ${autoDeduplicated} duplicate policy rule(s) on write`] } : {}),
+  };
 }
 
 export function removePolicy(id, { scope = 'project', repoRoot = null, env = process.env } = {}) {

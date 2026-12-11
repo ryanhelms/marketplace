@@ -3,6 +3,8 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { absorbHarnessChanges, adoptScope } from './adopt.mjs';
+import { subscribeToHub } from './hub.mjs';
+import { recordWorkspace } from './registry.mjs';
 import {
   loadConfig,
   loadGlobalConfig,
@@ -83,10 +85,14 @@ export function bootstrapRulebook({
   auto = false,
   dryRun = false,
   embedSync = true,
+  personalRemote = null,
+  personalHubName = null,
+  personalPacks = [],
   env = process.env,
 } = {}) {
   const notices = [];
   let globalResult = null;
+  let personalHubResult = null;
   let projectResult = null;
   let subscriberResult = null;
 
@@ -136,6 +142,22 @@ export function bootstrapRulebook({
           // non-fatal if SPI home is read-only
         }
       }
+      if (personalRemote) {
+        personalHubResult = subscribeToHub({
+          scope: 'global',
+          hubName: personalHubName || null,
+          hubRemote: personalRemote,
+          packs: Array.isArray(personalPacks) ? personalPacks : [],
+          pull: true,
+          fetch: true,
+          env,
+        });
+        if (personalHubResult.ok) {
+          notices.push(
+            `Subscribed global Rulebook to personal repository "${personalHubResult.subscription.name}" (${personalRemote}).`,
+          );
+        }
+      }
     }
   }
 
@@ -174,11 +196,15 @@ export function bootstrapRulebook({
       } else {
         projectResult = { ok: true, scope: 'project', repoRoot: absRepo, alreadyInitialized: true };
       }
+      if (!dryRun && loadConfig(absRepo).exists) {
+        recordWorkspace(absRepo, { env });
+      }
     }
   }
 
   const ok =
     (globalResult ? globalResult.ok !== false : true) &&
+    (personalHubResult ? personalHubResult.ok !== false : true) &&
     (projectResult ? projectResult.ok !== false : true);
 
   return {
@@ -187,6 +213,7 @@ export function bootstrapRulebook({
     dryRun,
     globalHome: resolveGlobalHome(env),
     global: globalResult,
+    ...(personalHubResult ? { personalHub: personalHubResult } : {}),
     project: projectResult,
     subscriber: subscriberResult,
     notices,
