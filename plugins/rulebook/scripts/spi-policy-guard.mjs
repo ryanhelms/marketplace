@@ -46,14 +46,19 @@ function main() {
         return;
       }
       const loaded = loadEffectivePolicies({ repoRoot, env: process.env });
+      if (loaded.errors.length > 0) {
+        writeResp({ id: reqId, ok: false, error: { code: 'INTERNAL', message: loaded.errors.join('; '), retryable: false } });
+        return;
+      }
       const ev = evaluateCommandAgainstPolicies(params.command, loaded.policies);
+      const topMatch = ev.matches?.find((m) => m.decision === ev.decision) || ev.matches?.[0] || null;
       writeResp({
         id: reqId,
         ok: true,
         result: {
           decision: mapDecision(ev.decision),
-          reason: ev.justification || null,
-          ruleId: ev.matchedPolicyId || null,
+          reason: topMatch?.justification || null,
+          ruleId: topMatch?.policyId || null,
         },
       });
       return;
@@ -65,14 +70,19 @@ function main() {
         return;
       }
       const loaded = loadEffectivePolicies({ repoRoot, env: process.env });
+      if (loaded.errors.length > 0) {
+        writeResp({ id: reqId, ok: false, error: { code: 'INTERNAL', message: loaded.errors.join('; '), retryable: false } });
+        return;
+      }
       const ev = evaluateNetworkAgainstPolicies(params.url, loaded.policies);
+      const topMatch = ev.matches?.find((m) => m.decision === ev.decision) || ev.matches?.[0] || null;
       writeResp({
         id: reqId,
         ok: true,
         result: {
           decision: mapDecision(ev.decision),
-          reason: ev.justification || null,
-          ruleId: ev.matchedPolicyId || null,
+          reason: topMatch?.justification || null,
+          ruleId: topMatch?.policyId || null,
         },
       });
       return;
