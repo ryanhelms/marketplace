@@ -1,0 +1,58 @@
+{
+  "spiVersion": "0.2",
+  "plugin": "plugin-forge",
+  "version": "0.5.0",
+  "provides": [
+    {
+      "contract": "plugin-lifecycle@0.1",
+      "contractVersion": "0.1.0",
+      "id": "plugin-forge",
+      "priority": 100,
+      "stage": "default",
+      "features": [
+        "audit",
+        "validate-deploy",
+        "scaffold",
+        "configure-deploy",
+        "bump-version",
+        "vendor"
+      ],
+      "transports": [
+        "exec"
+      ]
+    }
+  ],
+  "consumes": [
+    {
+      "contract": "rulebook-engine@0.1",
+      "contractRange": "^0.1.0",
+      "cardinality": "singleton",
+      "required": false,
+      "requiredFeatures": [
+        "status",
+        "effective-rules"
+      ],
+      "optionalFeatures": [
+        "sync",
+        "subscribe"
+      ],
+      "fallback": "path-npx-or-portable-v3-config"
+    },
+    {
+      "contract": "secret-provider@0.1",
+      "contractRange": "^0.1.0",
+      "cardinality": "singleton",
+      "required": false,
+      "requiredFeatures": [
+        "resolve-env",
+        "health"
+      ],
+      "optionalFeatures": [
+        "provision",
+        "list-names"
+      ],
+      "fallback": "local-vault-or-env-defaults"
+    }
+  ],
+  "subscribes": []
+}

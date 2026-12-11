@@ -1,12 +1,13 @@
 // Scaffolding engine for multi-harness marketplace plugins, self-contained React+Vite
 // Cloudflare static websites, local GitHub Actions workflows, pre-commit hooks, and shared plugin-site-rulebook-hub sync.
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { configureRepoDeploy } from './deploy.mjs';
 import { initDocs } from './docs.mjs';
+import { RulebookEnginePort } from './spi-port.mjs';
 
 export const PLUGIN_ROOT = fileURLToPath(new URL('..', import.meta.url));
 export const BUNDLED_SITE_TEMPLATE = path.join(PLUGIN_ROOT, 'templates', 'site');
@@ -62,18 +63,56 @@ function copyDirFiltered(srcDir, dstDir, dryRun, written, overwrite = false, ski
   }
 }
 
-export function locateRulebookCli(env = process.env) {
-  const home = os.homedir();
-  const candidates = [
-    env.RULEBOOK_PLUGIN_ROOT && path.join(env.RULEBOOK_PLUGIN_ROOT, 'scripts', 'rulebook.mjs'),
-    path.join(home, 'GitHub', 'ryanhelms', 'rulebook', 'scripts', 'rulebook.mjs'),
-    path.join(home, '.gemini', 'config', 'plugins', 'rulebook', 'scripts', 'rulebook.mjs'),
-    path.join(home, '.claude', 'plugins', 'marketplaces', 'ryanhelms', 'plugins', 'rulebook', 'scripts', 'rulebook.mjs'),
-  ].filter(Boolean);
-  for (const c of candidates) {
-    if (fs.existsSync(c)) return c;
+export function findBinaryOnPath(binaryName, env = process.env) {
+  const rawPath = String(env.PATH || '');
+  if (!rawPath) return null;
+  const exts = process.platform === 'win32' ? (env.PATHEXT || '.EXE;.CMD;.BAT;.COM').split(';') : [''];
+  for (const dir of rawPath.split(path.delimiter).filter(Boolean)) {
+    for (const ext of exts) {
+      const candidate = path.join(dir, `${binaryName}${ext}`);
+      try {
+        fs.accessSync(candidate, fs.constants.X_OK);
+        if (fs.statSync(candidate).isFile()) return candidate;
+      } catch {
+        // continue scanning PATH
+      }
+    }
   }
   return null;
+}
+
+export function runRulebookCliFallback(args, { cwd = process.cwd(), env = process.env, timeoutMs = 10000 } = {}) {
+  const onPath = findBinaryOnPath('rulebook', env);
+  if (onPath) {
+    const out = spawnSync(onPath, args, { cwd, env, encoding: 'utf8', timeout: timeoutMs, shell: false });
+    return { invoked: true, runner: onPath, ...out };
+  }
+  const localBin = path.join(path.resolve(cwd), 'node_modules', '.bin', process.platform === 'win32' ? 'rulebook.cmd' : 'rulebook');
+  if (fs.existsSync(localBin)) {
+    const out = spawnSync(localBin, args, { cwd, env, encoding: 'utf8', timeout: timeoutMs, shell: false });
+    return { invoked: true, runner: localBin, ...out };
+  }
+  if (env.PLUGIN_FORGE_DISABLE_NPX_FALLBACK !== '1') {
+    const npxBin = findBinaryOnPath('npx', env);
+    if (npxBin) {
+      const out = spawnSync(npxBin, ['--no-install', 'rulebook', ...args], {
+        cwd,
+        env,
+        encoding: 'utf8',
+        timeout: timeoutMs,
+        shell: false,
+      });
+      if (!out.error && out.status === 0) {
+        return { invoked: true, runner: 'npx --no-install rulebook', ...out };
+      }
+      const combined = `${out.stderr || ''}\n${out.stdout || ''}`;
+      if (/npx canceled|could not determine executable|not found/i.test(combined)) {
+        return { invoked: false, runner: null, status: out.status, stdout: out.stdout, stderr: out.stderr };
+      }
+      return { invoked: true, runner: 'npx --no-install rulebook', ...out };
+    }
+  }
+  return { invoked: false, runner: null, status: null, stdout: '', stderr: '' };
 }
 
 function discoverPluginCapabilities(repoDir) {
@@ -270,56 +309,7 @@ ${validateDeployStep}      - run: npm test --if-present
 `;
 }
 
-export function wireRulebook(repoDir, { pack = 'plugin-full', dryRun = false, env = process.env } = {}) {
-  const absRepo = path.resolve(repoDir);
-  if (dryRun) {
-    return { ok: true, dryRun: true, pack, hub: DEFAULT_RULEBOOK_HUB, mode: 'dry-run' };
-  }
-  const cli = locateRulebookCli(env);
-  if (cli) {
-    try {
-      execFileSync(
-        process.execPath,
-        [cli, 'init', '--repo', absRepo, '--harnesses', 'claude,codex,antigravity', '--embed-sync'],
-        { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], env },
-      );
-      execFileSync(
-        process.execPath,
-        [
-          cli,
-          'hub',
-          'subscribe',
-          '--repo',
-          absRepo,
-          '--hub',
-          DEFAULT_RULEBOOK_HUB,
-          '--remote',
-          DEFAULT_RULEBOOK_REMOTE,
-          '--packs',
-          pack,
-        ],
-        { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], env },
-      );
-      const starterCore = path.join(absRepo, '.rules', 'core.md');
-      if (fs.existsSync(starterCore)) fs.unlinkSync(starterCore);
-      execFileSync(process.execPath, [path.join(absRepo, '.rules', 'sync.mjs')], {
-        cwd: absRepo,
-        encoding: 'utf8',
-        stdio: ['ignore', 'pipe', 'pipe'],
-        env,
-      });
-      return { ok: true, synced: true, cli, hub: DEFAULT_RULEBOOK_HUB, pack };
-    } catch (err) {
-      return {
-        ok: false,
-        synced: false,
-        hub: DEFAULT_RULEBOOK_HUB,
-        pack,
-        warning: err.stderr ? String(err.stderr).trim() : err.message,
-      };
-    }
-  }
-
+function writePortableRulebookV3Config(absRepo, pack) {
   const configPath = path.join(absRepo, '.rules', 'config.json');
   fs.mkdirSync(path.dirname(configPath), { recursive: true });
   fs.writeFileSync(
@@ -350,9 +340,114 @@ export function wireRulebook(repoDir, { pack = 'plugin-full', dryRun = false, en
     )}\n`,
     'utf8',
   );
+  return configPath;
+}
+
+export function wireRulebook(repoDir, { pack = 'plugin-full', dryRun = false, env = process.env, spiProvider = null } = {}) {
+  const absRepo = path.resolve(repoDir);
+  if (dryRun) {
+    return { ok: true, dryRun: true, pack, hub: DEFAULT_RULEBOOK_HUB, mode: 'dry-run' };
+  }
+
+  // 1. Consult rulebook-engine@0.1 SPI provider (fail-open) before falling back to PATH/npx or portable v3 config.
+  const port = new RulebookEnginePort({ env, workspaceRoot: absRepo, provider: spiProvider });
+  if (port.hasProvider()) {
+    if (!fs.existsSync(path.join(absRepo, '.rules', 'config.json'))) {
+      writePortableRulebookV3Config(absRepo, pack);
+    }
+    let syncRes = port.sync({ repoRoot: absRepo, checkOnly: false, fetch: false });
+    if (!syncRes.ok || syncRes.result?.synced === false) {
+      const subRes = port.subscribe({
+        source: DEFAULT_RULEBOOK_REMOTE,
+        repoRoot: absRepo,
+        rules: [pack],
+      });
+      if (subRes.ok) {
+        syncRes = port.sync({ repoRoot: absRepo, checkOnly: false, fetch: false });
+      }
+    }
+    const statusRes = port.status({ repoRoot: absRepo });
+    const effRes = port.effectiveRules({ repoRoot: absRepo, scope: 'merged' });
+    if (syncRes.ok) {
+      return {
+        ok: true,
+        synced: Boolean(syncRes.result?.synced),
+        mode: 'spi',
+        contract: 'rulebook-engine@0.1',
+        provider: syncRes.provider,
+        transport: syncRes.transport,
+        hub: DEFAULT_RULEBOOK_HUB,
+        pack,
+        status: statusRes.ok ? statusRes.result : null,
+        effectiveRules: effRes.ok ? effRes.result : null,
+        sync: syncRes.result,
+      };
+    }
+    return {
+      ok: true,
+      synced: false,
+      mode: 'spi-portable-fallback',
+      contract: 'rulebook-engine@0.1',
+      provider: port.resolvedProviderId(),
+      hub: DEFAULT_RULEBOOK_HUB,
+      pack,
+      status: statusRes.ok ? statusRes.result : null,
+      effectiveRules: effRes.ok ? effRes.result : null,
+      note: 'Wrote portable v3 .rules/config.json (rulebook-engine@0.1 fail-open fallback).',
+      warning: syncRes.error?.message || null,
+    };
+  }
+
+  // 2. Zero-provider fallback: PATH / npx rulebook CLI (never probing hardcoded paths).
+  const initOut = runRulebookCliFallback(
+    ['init', '--repo', absRepo, '--harnesses', 'claude,codex,antigravity', '--embed-sync'],
+    { cwd: absRepo, env },
+  );
+  if (initOut.invoked) {
+    if (initOut.status !== 0 || initOut.error) {
+      return {
+        ok: false,
+        synced: false,
+        mode: 'path-fallback',
+        hub: DEFAULT_RULEBOOK_HUB,
+        pack,
+        warning: String(initOut.stderr || initOut.error?.message || `rulebook init exited ${initOut.status}`).trim(),
+      };
+    }
+    const subOut = runRulebookCliFallback(
+      ['hub', 'subscribe', '--repo', absRepo, '--hub', DEFAULT_RULEBOOK_HUB, '--remote', DEFAULT_RULEBOOK_REMOTE, '--packs', pack],
+      { cwd: absRepo, env },
+    );
+    if (subOut.status !== 0 || subOut.error) {
+      return {
+        ok: false,
+        synced: false,
+        mode: 'path-fallback',
+        hub: DEFAULT_RULEBOOK_HUB,
+        pack,
+        warning: String(subOut.stderr || subOut.error?.message || `rulebook hub subscribe exited ${subOut.status}`).trim(),
+      };
+    }
+    const starterCore = path.join(absRepo, '.rules', 'core.md');
+    if (fs.existsSync(starterCore)) fs.unlinkSync(starterCore);
+    const embeddedSync = path.join(absRepo, '.rules', 'sync.mjs');
+    if (fs.existsSync(embeddedSync)) {
+      execFileSync(process.execPath, [embeddedSync], {
+        cwd: absRepo,
+        encoding: 'utf8',
+        stdio: ['ignore', 'pipe', 'pipe'],
+        env,
+      });
+    }
+    return { ok: true, synced: true, mode: 'path-fallback', cli: initOut.runner, hub: DEFAULT_RULEBOOK_HUB, pack };
+  }
+
+  // 3. Portable v3 config fallback when neither SPI provider nor PATH/npx rulebook CLI exists.
+  writePortableRulebookV3Config(absRepo, pack);
   return {
     ok: true,
     synced: false,
+    mode: 'portable-fallback',
     hub: DEFAULT_RULEBOOK_HUB,
     pack,
     note: 'Wrote portable v3 .rules/config.json. Run rulebook hub sync to materialize hub rules and projections.',
@@ -370,6 +465,7 @@ export function addSite({
   commitMode,
   dryRun = false,
   env = process.env,
+  rulebookProvider = null,
 }) {
   const absRepo = path.resolve(repoDir);
   const manifestPath = path.join(absRepo, '.claude-plugin', 'plugin.json');
@@ -548,7 +644,7 @@ export function addSite({
   // Sync rulebook first so deploy validation can verify projections
   let rulebookResult = null;
   if (withRulebook) {
-    rulebookResult = wireRulebook(absRepo, { pack: 'plugin-full', dryRun, env });
+    rulebookResult = wireRulebook(absRepo, { pack: 'plugin-full', dryRun, env, spiProvider: rulebookProvider });
   }
 
   // Configure all repo-local deployment files (deploy.config.json, wrangler.jsonc,
@@ -579,6 +675,7 @@ export function addSite({
     workerName: resolvedWorker,
     customDomain: customDomain || null,
     filesWritten: written.length,
+    createdFiles: written.map((f) => path.relative(absRepo, f)),
     ciIntegrationNote,
     docs: docsResult,
     rulebook: rulebookResult,
@@ -598,6 +695,7 @@ export function initPlugin({
   withRulebook = true,
   dryRun = false,
   env = process.env,
+  rulebookProvider = null,
 }) {
   const slug = sanitizeSlug(name || path.basename(targetDir));
   const title = displayName || toDisplayName(slug);
@@ -810,6 +908,7 @@ npm run check:rules
       overwrite: true,
       dryRun,
       env,
+      rulebookProvider,
     });
     docsResult = siteResult.docs;
     rulebookResult = siteResult.rulebook;
@@ -823,7 +922,7 @@ npm run check:rules
       dryRun,
     });
     if (withRulebook) {
-      rulebookResult = wireRulebook(absDir, { pack: 'plugin-core', dryRun, env });
+      rulebookResult = wireRulebook(absDir, { pack: 'plugin-core', dryRun, env, spiProvider: rulebookProvider });
     }
   }
 
@@ -836,6 +935,10 @@ npm run check:rules
     version: '0.1.0',
     withSite,
     filesWritten: written.length + (siteResult?.filesWritten ?? 0),
+    createdFiles: [
+      ...written.map((f) => path.relative(absDir, f)),
+      ...(siteResult?.createdFiles ?? []),
+    ],
     site: siteResult,
     rulebook: rulebookResult,
     requiredSecrets: [

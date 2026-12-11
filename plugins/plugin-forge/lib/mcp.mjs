@@ -1,13 +1,17 @@
 // Zero-dependency JSON-RPC 2.0 stdio MCP server for plugin-forge.
+import fs from 'node:fs';
 import { createInterface } from 'node:readline';
+import { fileURLToPath } from 'node:url';
 import { addSite, initPlugin } from './scaffold.mjs';
 import { bumpVersion } from './version.mjs';
 import { auditPlugin, deployPlan } from './audit.mjs';
 import { syncDeps, syncRules } from './sync.mjs';
 import { configureRepoDeploy, setupRepoGithub, validateRepoDeploy } from './deploy.mjs';
 import { checkDocs, initDocs } from './docs.mjs';
+import { registerPluginLifecycleProvider } from './spi-port.mjs';
 
-const SERVER_INFO = { name: 'plugin-forge', version: '0.4.0' };
+const PKG = JSON.parse(fs.readFileSync(fileURLToPath(new URL('../package.json', import.meta.url)), 'utf8'));
+const SERVER_INFO = { name: 'plugin-forge', version: PKG.version };
 const PROTOCOL_VERSION = '2025-06-18';
 
 export const TOOLS = [
@@ -361,6 +365,11 @@ export function handleJsonRpcMessage(msg) {
 }
 
 export function serveMcp() {
+  try {
+    registerPluginLifecycleProvider({ env: process.env });
+  } catch {
+    // Non-fatal if SPI home is read-only
+  }
   const rl = createInterface({ input: process.stdin, crlfDelay: Infinity });
   rl.on('line', (line) => {
     const trimmed = line.trim();
