@@ -9,9 +9,10 @@ Safely consolidate legacy harness-specific rule files into a single canonical `.
 
 ## Procedure
 
-1. **Preview the migration first (never write without previewing)**:
-   - Call `rules_migrate` with `{"dry_run": true}` (CLI fallback: `node <plugin>/scripts/rulebook.mjs migrate`).
-   - Consult `docs_matrix(topic: "execpolicy")` if `.codex/rules/*.rules` files are detected so you can explain clearly why they are preserved untouched.
+1. **Preview first (never write without previewing)**:
+   - Call `rules_adopt(scope, dry_run: true)` (or `rules_migrate(dry_run: true)` for legacy project-only preview) to discover unmanaged rules and `.codex/rules/*.rules` policies across Claude, Codex, Antigravity, Cursor, Copilot, and Windsurf.
+   - Use `rules_bootstrap` / `rules_adopt(dry_run: false)` to back up originals into `.rules/.backups/` (or `~/.config/rulebook/backups/`), consolidate deduplicated rules and canonical JSON policies, and synchronize all active harnesses idempotently.
+   - Use `rules_absorb` to fold later direct edits to native harness files back into canonical storage (refusing tampered `locked: true` hub rules), and `rules_restore` to roll back any backup snapshot.
 
 2. **Present the migration plan and confirm with the user**:
    - List every discovered source file, its proposed canonical target `.rules/<path>.md`, mapped `mode` (`always`, `glob`, `on-demand`, `manual`), and extracted `paths` / `description`.

@@ -1,10 +1,10 @@
 # rulebook
 
-A zero-dependency cross-harness rules manager and provider reference MCP server for **Claude Code**, **OpenAI Codex**, and **Google Antigravity**.
+A zero-dependency cross-harness rules, execution policy, and provider reference MCP server for **Claude Code**, **OpenAI Codex**, **Google Antigravity**, **Cursor**, **Windsurf**, and **GitHub Copilot**.
 
 **Documentation:** [rulebook.helms.ai/docs](https://rulebook.helms.ai/docs) · [Knowledge Graph](https://rulebook.helms.ai/docs/graph) · [`/llms.txt`](https://rulebook.helms.ai/llms.txt)
 
-Author repository rules once in `.rules/` (project scope) or `~/.config/rulebook/rules/` (global scope), optionally share rules and composable packs across repos through a **centralized rulebook hub repository**, keep every harness projection deterministic and drift-free, and ground rule authoring in bundled per-provider official rules and plugin reference documentation.
+Author repository rules and command execution policies once in `.rules/` (project scope) or `~/.config/rulebook/rules/` (global scope), automatically and idempotently absorb existing per-harness files (`CLAUDE.md`, `AGENTS.md`, `GEMINI.md`, `.cursor/rules/`, `.codex/rules/*.rules`, and more) with timestamped backups, optionally share rules across **1-to-many inheriting hubs**, and integrate cleanly over the open **[Harness SPI](https://harness-spi.helms.ai)** IoC service registry (`harness-discovery@1` consumer + `policy-guard@1` provider).
 
 ## Why `.rules/` + Compiled Projections?
 
@@ -16,10 +16,16 @@ Author repository rules once in `.rules/` (project scope) or `~/.config/rulebook
 
 Because no harness auto-scans `.rules/` or `~/.config/rulebook/rules/`, rulebook projects each canonical mode cleanly with **zero double-loading**:
 
-- `mode: always` -> `AGENTS.md` (and `CLAUDE.md` `@AGENTS.md` shim for project scope; safe `managed-section` blocks for global root files).
+- `mode: always` -> `AGENTS.md` (and `CLAUDE.md` `@AGENTS.md` shim for project scope; safe `managed-section` blocks for global root files), plus Cursor (`.cursor/rules/*.mdc`), Windsurf (`.windsurf/rules/*.md`), and GitHub Copilot (`.github/copilot-instructions.md` & `.github/instructions/*.instructions.md`) adapters when detected or configured.
 - `mode: glob` -> `.claude/rules/<relPath>` (`paths:` YAML list) + flat `.agents/rules/<slug>.md` (`trigger: glob`, braces expanded, `**/` prefixed) + compact Codex index row in `AGENTS.md`.
 - `mode: on-demand` -> flat `.agents/rules/<slug>.md` (`trigger: model_decision`) + `.claude/skills/rule-<slug>/SKILL.md` (`user-invocable: false`) + compact Codex index row in `AGENTS.md`.
 - `mode: manual` -> flat `.agents/rules/<slug>.md` (`trigger: manual`) + `.claude/skills/rule-<slug>/SKILL.md` (`disable-model-invocation: true`) + compact Codex index row in `AGENTS.md`.
+- **Canonical Execution Policies (`policies/*.json`)** -> compiled directly to Codex Starlark `.codex/rules/*.rules` (`prefix_rule(...)`) and evaluated live through the `policy-guard@1` Harness SPI contract.
+
+## Idempotent Bootstrap, Absorption & Harness SPI IoC (v0.4)
+
+- **Idempotent `bootstrap` / `adopt` / `absorb` / `restore`**: Safe to re-run manually or via session hooks (`hooks.json`). Always takes a timestamped backup under `~/.config/rulebook/backups/` before modifying any existing harness instruction or Starlark policy file; re-running when already converged is a zero-diff no-op.
+- **Zero-Coupling Harness SPI Integration**: Consumes `harness-discovery@1` via 6-tier DI precedence (`~/.config/harness-spi/` with built-in zero-dependency fallback when no external provider is installed), subscribes to contract-scoped CloudEvents with self-echo suppression, and registers itself as a `policy-guard@1` provider (`capabilities.json`). Inspect active bindings anytime with `node scripts/rulebook.mjs providers`.
 
 ## Optional Multi-Hub Layering & Hub Inheritance (Config v3)
 
@@ -71,14 +77,19 @@ Clone this repository (or copy `plugins/rulebook` from `ryanhelms/marketplace`) 
 Zero external dependencies, launched over stdio (`node scripts/rulebook.mjs mcp`):
 
 - **Resources (`16`)**: `rulebook://docs/index` and `rulebook://docs/{claude,codex,antigravity}/<topic>` backed by `references/`.
-- **Reference tools**: `docs_list`, `docs_read`, `docs_search`, `docs_matrix`.
-- **Rule, provenance & migration tools** (project + global scopes): `rules_status`, `rules_init`, `rules_list`, `rules_read`, `rules_upsert`, `rules_remove`, `rules_sync`, `rules_audit`, `rules_explain`, `rules_migrate`, `rules_migrate_config`.
-- **Multi-hub & inheritance tools**: `hub_init`, `hub_extend`, `hub_register`, `hub_browse`, `hub_store`, `hub_subscribe`, `hub_sync`.
+- **27 MCP Tools**:
+  - **Reference tools**: `docs_list`, `docs_read`, `docs_search`, `docs_matrix`.
+  - **Rule, provenance, bootstrap & migration tools** (project + global scopes): `rules_status`, `rules_init`, `rules_list`, `rules_read`, `rules_upsert`, `rules_remove`, `rules_sync`, `rules_audit`, `rules_explain`, `rules_migrate`, `rules_migrate_config`, `rules_bootstrap`, `rules_adopt`, `rules_absorb`, `rules_restore`.
+  - **Policy tools**: `policies_list`, `policies_upsert`, `policies_remove`, `policies_evaluate`.
+  - **Multi-hub & inheritance tools**: `hub_init`, `hub_extend`, `hub_register`, `hub_browse`, `hub_store`, `hub_subscribe`, `hub_sync`.
 
 ## CLI Usage
 
 ```bash
 node scripts/rulebook.mjs status
+node scripts/rulebook.mjs bootstrap --global
+node scripts/rulebook.mjs adopt --global --dry-run
+node scripts/rulebook.mjs providers
 node scripts/rulebook.mjs init --embed-sync
 node scripts/rulebook.mjs init --global
 node scripts/rulebook.mjs hub init ~/GitHub/my-org/org-rules --name org-base --required-packs security

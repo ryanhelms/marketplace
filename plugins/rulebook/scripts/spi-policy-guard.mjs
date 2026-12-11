@@ -1,0 +1,95 @@
+#!/usr/bin/env node
+// Harness SPI v0.1 exec wire handler providing policy-guard@1 backed by Rulebook's canonical policy engine.
+import fs from 'node:fs';
+import {
+  evaluateCommandAgainstPolicies,
+  evaluateNetworkAgainstPolicies,
+  loadEffectivePolicies,
+} from '../lib/policy.mjs';
+
+const PROVIDER_ID = 'rulebook-execpolicy';
+
+function writeResp(payload) {
+  process.stdout.write(`${JSON.stringify({ spi: '0.1', provider: PROVIDER_ID, ...payload })}\n`);
+}
+
+function mapDecision(dec) {
+  if (dec === 'forbidden' || dec === 'deny') return 'deny';
+  if (dec === 'prompt' || dec === 'ask') return 'ask';
+  return 'allow';
+}
+
+function main() {
+  const raw = fs.readFileSync(0, 'utf8').trim();
+  let req;
+  try {
+    req = JSON.parse(raw || '{}');
+  } catch (err) {
+    writeResp({ id: 'req', ok: false, error: { code: 'INVALID_REQUEST', message: err.message, retryable: false } });
+    return;
+  }
+
+  const reqId = req.id || 'req';
+  const op = req.op || '';
+  const params = req.params || {};
+  const repoRoot = params.cwd || req.context?.workspace || null;
+
+  try {
+    if (op === 'spi.ping') {
+      writeResp({ id: reqId, ok: true, result: { pong: true } });
+      return;
+    }
+
+    if (op === 'evaluate-command') {
+      if (typeof params.command !== 'string') {
+        writeResp({ id: reqId, ok: false, error: { code: 'INVALID_PARAMS', message: 'Missing string param "command"', retryable: false } });
+        return;
+      }
+      const loaded = loadEffectivePolicies({ repoRoot, env: process.env });
+      const ev = evaluateCommandAgainstPolicies(params.command, loaded.policies);
+      writeResp({
+        id: reqId,
+        ok: true,
+        result: {
+          decision: mapDecision(ev.decision),
+          reason: ev.justification || null,
+          ruleId: ev.matchedPolicyId || null,
+        },
+      });
+      return;
+    }
+
+    if (op === 'evaluate-network') {
+      if (typeof params.url !== 'string') {
+        writeResp({ id: reqId, ok: false, error: { code: 'INVALID_PARAMS', message: 'Missing string param "url"', retryable: false } });
+        return;
+      }
+      const loaded = loadEffectivePolicies({ repoRoot, env: process.env });
+      const ev = evaluateNetworkAgainstPolicies(params.url, loaded.policies);
+      writeResp({
+        id: reqId,
+        ok: true,
+        result: {
+          decision: mapDecision(ev.decision),
+          reason: ev.justification || null,
+          ruleId: ev.matchedPolicyId || null,
+        },
+      });
+      return;
+    }
+
+    writeResp({
+      id: reqId,
+      ok: false,
+      error: { code: 'UNSUPPORTED_OP', message: `Unsupported op "${op}"`, retryable: false },
+    });
+  } catch (err) {
+    writeResp({
+      id: reqId,
+      ok: false,
+      error: { code: 'INTERNAL', message: err.message || String(err), retryable: false },
+    });
+  }
+}
+
+main();

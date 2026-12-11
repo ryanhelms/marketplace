@@ -19,6 +19,8 @@ import {
 import { analyzeClaudePaths } from './globs.mjs';
 import { applySync, planProjections, removeEmptyParentDirs } from './compiler.mjs';
 import { planGlobalProjections, syncGlobal } from './global.mjs';
+import { detectActiveHarnesses } from './spi-port.mjs';
+import { readLastNotice } from './adopt.mjs';
 import {
   CONFIG_VERSION,
   HUB_LOCK_VERSION,
@@ -2094,10 +2096,26 @@ export function getRulebookStatus(repoRoot = null, env = process.env) {
     };
   }
 
+  const spiGlobal = detectActiveHarnesses({ scope: 'global', env });
+  const spiProject = repoRoot ? detectActiveHarnesses({ scope: 'project', repoRoot, env }) : null;
+
   return {
     ok: true,
     pluginVersion: PLUGIN_VERSION,
     pluginRoot: PLUGIN_ROOT,
+    spi: {
+      harnessDiscovery: {
+        contract: spiGlobal.contract,
+        provider: spiGlobal.provider,
+        tier: spiGlobal.tier,
+        transport: spiGlobal.transport,
+        providerAvailable: spiGlobal.providerAvailable,
+        updatedAt: spiGlobal.updatedAt,
+        globalDetected: spiGlobal.harnesses,
+        projectDetected: spiProject ? spiProject.harnesses : null,
+        candidates: spiGlobal.candidates,
+      },
+    },
     global: {
       home: globalHome,
       configPath: globalConfigPath(env),
@@ -2114,8 +2132,14 @@ export function getRulebookStatus(repoRoot = null, env = process.env) {
       resolvedHubOrder: globalHubCheck?.resolvedOrder ?? globalLock?.resolvedOrder ?? [],
       hubInSync: globalHubCheck ? globalHubCheck.inSync : null,
       hubError: globalHubCheck && !globalHubCheck.ok && globalHubCheck.errors ? globalHubCheck.errors[0] : null,
+      lastNotice: readLastNotice({ scope: 'global', env }),
     },
-    project,
+    project: project
+      ? {
+          ...project,
+          lastNotice: readLastNotice({ scope: 'project', repoRoot, env }),
+        }
+      : null,
     hubs: listHubs(env),
   };
 }

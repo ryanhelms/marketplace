@@ -10,6 +10,13 @@ import {
   VALID_HARNESSES,
 } from './frontmatter.mjs';
 import { analyzeClaudePaths, toAntigravityGlobs } from './globs.mjs';
+import { compileExtraGlobalAdapters } from './adapters.mjs';
+import { detectActiveHarnesses } from './spi-port.mjs';
+import {
+  POLICY_GENERATED_PREFIX,
+  loadCanonicalPolicies,
+  planPolicyProjections,
+} from './policy.mjs';
 import {
   GENERATED_PREFIX,
   buildAgentsMdInner,
@@ -75,7 +82,9 @@ export function planGlobalProjections(env = process.env) {
   const ruleProjections = new Map();
   for (const r of rules) ruleProjections.set(r.relPath, []);
 
-  const enabled = globalCfg.harnesses;
+  const enabled = globalCfg.harnesses === 'auto'
+    ? detectActiveHarnesses({ scope: 'global', env }).harnesses
+    : globalCfg.harnesses;
   const rootMode = globalCfg.rootFileMode || 'managed-section';
 
   const alwaysRules = validRules
@@ -160,7 +169,7 @@ export function planGlobalProjections(env = process.env) {
     const codexModular = validRules
       .filter((r) => r.frontmatter.mode !== 'always' && ruleTargetsHarness(r, 'codex', enabled))
       .sort((a, b) => a.relPath.localeCompare(b.relPath));
-    const codexInner = buildAgentsMdInner(codexAlways, codexModular, globalCfg, {
+    const codexInner = buildAgentsMdInner(codexAlways, codexModular, { ...globalCfg, harnesses: enabled }, {
       indexLocationLabel: rulesRoot,
     });
     const codexRootFile = path.join(harnessHomes.codex, 'AGENTS.md');
@@ -231,10 +240,42 @@ export function planGlobalProjections(env = process.env) {
     }
   }
 
+  // 4. Extra harness global adapters (cursor, copilot, windsurf)
+  compileExtraGlobalAdapters({
+    harnessHomes,
+    rulesRoot,
+    globalCfg,
+    enabled,
+    validRules,
+    alwaysRules,
+    projections,
+    ruleProjections,
+    generatedBanner,
+    renderManagedBlock,
+  });
+
+  // 5. Global canonical policies (~/.config/rulebook/policies/*.json -> ~/.codex/rules/ + ~/.claude/settings.json)
+  const prevGlobalManifest = readManifestAt(globalManifestPath(env));
+  const loadedPolicies = loadCanonicalPolicies({ scope: 'global', env });
+  errors.push(...loadedPolicies.errors);
+  warnings.push(...loadedPolicies.warnings);
+  const policyPlan = planPolicyProjections({
+    scope: 'global',
+    harnessHomes,
+    enabled,
+    policies: loadedPolicies.policies,
+    prevManagedSettings: prevGlobalManifest.managedSettingsEntries || {},
+  });
+  errors.push(...policyPlan.errors);
+  for (const [dest, entry] of policyPlan.projections.entries()) {
+    projections.set(dest, entry);
+  }
+
   return {
     globalHome,
     rulesRoot,
     harnessHomes,
+    enabledHarnesses: enabled,
     configExists: loaded.exists,
     needsMigration: loaded.needsMigration,
     installed: Boolean(loaded.config.global.installed),
@@ -243,6 +284,8 @@ export function planGlobalProjections(env = process.env) {
     resolvedHubOrder: resolved.resolvedHubOrder,
     rules,
     validRules,
+    policies: loadedPolicies.policies,
+    managedSettingsEntries: policyPlan.nextManagedSettings,
     overrides: resolved.overrides,
     lockedViolations: resolved.lockedViolations,
     budgetByOrigin: resolved.budgetByOrigin,
@@ -321,7 +364,11 @@ export function syncGlobal({ check = false, force = false, env = process.env } =
       unchanged.push(abs);
       continue;
     }
-    const owned = entry.isRootManaged || prevSet.has(abs) || existing.includes(GENERATED_PREFIX);
+    const owned =
+      entry.isRootManaged ||
+      prevSet.has(abs) ||
+      existing.includes(GENERATED_PREFIX) ||
+      existing.includes(POLICY_GENERATED_PREFIX);
     if (!force && !owned) {
       conflicts.push(
         `${abs}: hand-authored global file exists without rulebook sentinel (use managed-section mode or pass --force)`,
@@ -334,22 +381,32 @@ export function syncGlobal({ check = false, force = false, env = process.env } =
   // Prune obsolete non-root global projections that belong to rulebook
   const rootFiles = new Set([
     path.join(plan.harnessHomes.claude, 'CLAUDE.md'),
+    path.join(plan.harnessHomes.claude, 'settings.json'),
     path.join(plan.harnessHomes.codex, 'AGENTS.md'),
     path.join(plan.harnessHomes.antigravity, 'AGENTS.md'),
+    path.join(plan.harnessHomes.copilot, 'copilot-instructions.md'),
+    path.join(plan.harnessHomes.windsurf, 'memories', 'global_rules.md'),
   ]);
   for (const oldAbs of prevManifest.files.map((p) => path.resolve(p))) {
     if (desiredSet.has(oldAbs)) continue;
-    if (rootFiles.has(oldAbs)) continue; // Never delete a user's global CLAUDE.md / AGENTS.md
+    if (rootFiles.has(oldAbs)) continue; // Never delete a user's global root files or settings.json
     if (!fs.existsSync(oldAbs)) continue;
     const stat = fs.lstatSync(oldAbs);
     if (stat.isSymbolicLink()) continue;
     const existing = fs.readFileSync(oldAbs, 'utf8');
-    if (force || existing.includes(GENERATED_PREFIX)) {
+    if (force || existing.includes(GENERATED_PREFIX) || existing.includes(POLICY_GENERATED_PREFIX)) {
       pruned.push(oldAbs);
     }
   }
 
-  const nextManifestContent = `${JSON.stringify({ version: 1, files: desiredFiles }, null, 2)}\n`;
+  const nextManifestObj = {
+    version: 1,
+    files: desiredFiles,
+    ...(plan.managedSettingsEntries && Object.keys(plan.managedSettingsEntries).length > 0
+      ? { managedSettingsEntries: plan.managedSettingsEntries }
+      : {}),
+  };
+  const nextManifestContent = `${JSON.stringify(nextManifestObj, null, 2)}\n`;
   const manifestChanged =
     !fs.existsSync(manifestFile) || fs.readFileSync(manifestFile, 'utf8') !== nextManifestContent;
   const hasChanges = created.length > 0 || updated.length > 0 || pruned.length > 0 || manifestChanged;
@@ -435,7 +492,7 @@ export function initGlobal({
       ...loaded.config.global,
       installed: true,
       initializedAt: loaded.config.global.initializedAt || now,
-      harnesses: harnesses.filter((h) => VALID_HARNESSES.includes(h)),
+      harnesses: harnesses === 'auto' ? 'auto' : harnesses.filter((h) => VALID_HARNESSES.includes(h)),
       rootFileMode,
       claudeOnDemand,
       claudeManual,

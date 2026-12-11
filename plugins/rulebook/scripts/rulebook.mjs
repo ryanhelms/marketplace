@@ -36,6 +36,23 @@ import {
   unsubscribeFromHub,
 } from '../lib/hub.mjs';
 import { auditGlobalRepo, auditRepo } from '../lib/auditor.mjs';
+import {
+  absorbHarnessChanges,
+  adoptScope,
+  listBackupSnapshots,
+  restoreBackupSnapshot,
+} from '../lib/adopt.mjs';
+import { bootstrapRulebook } from '../lib/bootstrap.mjs';
+import { explainHarnessDiscovery } from '../lib/spi-port.mjs';
+import {
+  evaluateCommandAgainstPolicies,
+  evaluateNetworkAgainstPolicies,
+  loadCanonicalPolicies,
+  loadEffectivePolicies,
+  parseStarlarkPolicy,
+  removePolicy,
+  upsertPolicy,
+} from '../lib/policy.mjs';
 import { migrateRepo } from '../lib/migrator.mjs';
 import {
   getCrossProviderMatrix,
@@ -58,7 +75,7 @@ const LIB_DIR = fileURLToPath(new URL('../lib', import.meta.url));
 function parseFlags(argv) {
   const positionals = [];
   const flags = {};
-  const multi = new Set(['path', 'harness', 'pack', 'include', 'exclude', 'extends', 'pack-extends', 'required-pack']);
+  const multi = new Set(['path', 'harness', 'pack', 'include', 'exclude', 'extends', 'pack-extends', 'required-pack', 'file']);
   for (let i = 0; i < argv.length; i += 1) {
     const token = argv[i];
     if (token === '--') {
@@ -114,6 +131,11 @@ function usage() {
       'Usage:',
       '  rulebook mcp',
       '  rulebook status [--repo <dir>]',
+      '  rulebook bootstrap [--global | --repo <dir>] [--auto] [--dry-run]',
+      '  rulebook adopt [--global | --repo <dir>] [--apply] [--harnesses ...]',
+      '  rulebook absorb [--global | --repo <dir>] [--from-event] [--file <path>...] [--dry-run]',
+      '  rulebook restore [<backup-id>] [--global | --repo <dir>]',
+      '  rulebook policy list|upsert|remove|import|check [--global | --repo <dir>] ...',
       '  rulebook explain [--global | --repo <dir>] [--rule <filter>]',
       '  rulebook config migrate [--global | --repo <dir>] [--apply]',
       '  rulebook init [--global | --repo <dir>] [--harnesses claude,codex,antigravity] [--agents-md-mode generated|managed-section] [--embed-sync] [--dry-run] [--force]',
@@ -580,6 +602,129 @@ async function main() {
       : removeRule(repoRoot, name, { sync: !flags['no-sync'] });
     printJson(res, res.ok);
     return;
+  }
+
+  if (cmd === 'bootstrap') {
+    const scope = isGlobal ? 'global' : flags.repo ? 'project' : 'both';
+    const res = bootstrapRulebook({
+      scope,
+      repoRoot: scope === 'global' ? null : repoRoot,
+      auto: Boolean(flags.auto),
+      embedSync: !flags['no-embed-sync'],
+      dryRun: Boolean(flags['dry-run']),
+    });
+    printJson(res, res.ok);
+    return;
+  }
+
+  if (cmd === 'adopt') {
+    const res = adoptScope({
+      scope: isGlobal ? 'global' : 'project',
+      repoRoot: isGlobal ? null : repoRoot,
+      harnesses: splitCsv(flags.harnesses) ?? null,
+      embedSync: !flags['no-embed-sync'],
+      dryRun: !flags.apply,
+    });
+    printJson(res, res.ok);
+    return;
+  }
+
+  if (cmd === 'absorb') {
+    const isSpiEvent = Boolean(flags['from-spi-event'] || flags['from-event']);
+    let spiEvent = null;
+    if (isSpiEvent && !process.stdin.isTTY) {
+      try {
+        const rawIn = fs.readFileSync(0, 'utf8').trim();
+        if (rawIn) spiEvent = JSON.parse(rawIn);
+      } catch {
+        // ignore non-json stdin
+      }
+    }
+    const res = absorbHarnessChanges({
+      scope: isGlobal ? 'global' : 'project',
+      repoRoot: isGlobal ? null : repoRoot,
+      targetFiles: Array.isArray(flags.file) ? flags.file : null,
+      fromEvent: isSpiEvent,
+      spiEvent,
+      dryRun: Boolean(flags['dry-run']),
+    });
+    printJson(res, res.ok);
+    return;
+  }
+
+  if (cmd === 'providers') {
+    const res = explainHarnessDiscovery({ workspaceRoot: isGlobal ? null : repoRoot });
+    printJson(res, res.ok);
+    return;
+  }
+
+  if (cmd === 'restore') {
+    const id = positionals[0] || flags['backup-id'];
+    if (!id) {
+      printJson(
+        { ok: true, scope: isGlobal ? 'global' : 'project', backups: listBackupSnapshots({ scope: isGlobal ? 'global' : 'project', repoRoot: isGlobal ? null : repoRoot }) },
+        true,
+      );
+      return;
+    }
+    const res = restoreBackupSnapshot(id, { scope: isGlobal ? 'global' : 'project', repoRoot: isGlobal ? null : repoRoot });
+    printJson(res, res.ok);
+    return;
+  }
+
+  if (cmd === 'policy') {
+    const sub = positionals[0] || 'list';
+    const scope = isGlobal ? 'global' : 'project';
+    const targetRepo = isGlobal ? null : repoRoot;
+    if (sub === 'list') {
+      const res = loadCanonicalPolicies({ scope, repoRoot: targetRepo });
+      printJson(res, res.ok);
+      return;
+    }
+    if (sub === 'check') {
+      const loaded = loadEffectivePolicies({ repoRoot: targetRepo });
+      if (flags.url) {
+        printJson({ ok: true, kind: 'network', ...evaluateNetworkAgainstPolicies(flags.url, loaded.policies) }, true);
+        return;
+      }
+      const cmdStr = flags.command || positionals.slice(1).join(' ');
+      if (!cmdStr) throw new Error('Usage: rulebook policy check -- <command> | --url <url>');
+      printJson({ ok: true, kind: 'command', ...evaluateCommandAgainstPolicies(cmdStr, loaded.policies) }, true);
+      return;
+    }
+    if (sub === 'remove') {
+      const id = positionals[1] || flags.id;
+      if (!id) throw new Error('Usage: rulebook policy remove <id> [--global | --repo <dir>]');
+      const res = removePolicy(id, { scope, repoRoot: targetRepo });
+      if (res.ok && !flags['no-sync']) res.sync = isGlobal ? syncGlobal() : applySync(targetRepo);
+      printJson(res, res.ok);
+      return;
+    }
+    if (sub === 'import') {
+      const file = positionals[1] || (Array.isArray(flags.file) ? flags.file[0] : flags.file);
+      if (!file) throw new Error('Usage: rulebook policy import <file.rules> [--id <id>] [--global | --repo <dir>]');
+      const raw = fs.readFileSync(file, 'utf8');
+      const id = flags.id || file.split('/').pop().replace(/\.rules$/i, '');
+      const parsed = parseStarlarkPolicy(raw, file);
+      if (!parsed.ok || parsed.rules.length === 0) {
+        printJson({ ok: false, errors: parsed.errors.length > 0 ? parsed.errors : ['No valid Starlark rules found'] }, false);
+        return;
+      }
+      const res = upsertPolicy({ scope, repoRoot: targetRepo, id, description: flags.description || `Imported from ${file}`, rules: parsed.rules });
+      if (res.ok && !flags['no-sync']) res.sync = isGlobal ? syncGlobal() : applySync(targetRepo);
+      printJson(res, res.ok);
+      return;
+    }
+    if (sub === 'upsert') {
+      const file = positionals[1] || (Array.isArray(flags.file) ? flags.file[0] : flags.file);
+      if (!file) throw new Error('Usage: rulebook policy upsert <policy.json> [--global | --repo <dir>]');
+      const parsed = JSON.parse(fs.readFileSync(file, 'utf8'));
+      const res = upsertPolicy({ scope, repoRoot: targetRepo, ...parsed });
+      if (res.ok && !flags['no-sync']) res.sync = isGlobal ? syncGlobal() : applySync(targetRepo);
+      printJson(res, res.ok);
+      return;
+    }
+    throw new Error('Usage: rulebook policy <list|upsert|remove|import|check>');
   }
 
   if (cmd === 'migrate') {

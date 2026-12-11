@@ -1,7 +1,8 @@
 // Zero-dependency strict YAML frontmatter parser and serializer for rulebook.
 
 export const VALID_MODES = ['always', 'glob', 'on-demand', 'manual'];
-export const VALID_HARNESSES = ['claude', 'codex', 'antigravity'];
+export const CORE_HARNESSES = ['claude', 'codex', 'antigravity'];
+export const VALID_HARNESSES = ['claude', 'codex', 'antigravity', 'cursor', 'copilot', 'windsurf'];
 export const ALLOWED_RULE_KEYS = new Set([
   'id',
   'description',
