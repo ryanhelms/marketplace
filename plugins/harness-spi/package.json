@@ -1,6 +1,6 @@
 {
   "name": "harness-spi",
-  "version": "1.33.1",
+  "version": "1.34.0",
   "private": false,
   "type": "module",
   "description": "Open Service Provider Interface (SPI) & HTTP-discoverable strict TypeScript IoC/DI framework, SDK, TCK, and MCP Apps Studio for AI coding harness plugins.",

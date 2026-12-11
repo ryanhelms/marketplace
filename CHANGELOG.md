@@ -7,6 +7,13 @@ All notable changes to this project are documented here. Versions follow
 
 ## [Unreleased]
 
+## [1.34.0] - 2026-12-11
+
+### Added
+
+- deploy harness-detection 0.3.0 (#76) (89fb497)
+  Vendors harness-detection 0.3.0 (was 0.2.1) from ryanhelms/harness-detection@deda87a, built, tested and strict-validated by ryanhelms/harness-detection CI (https://github.com/ryanhelms/harness-detection/actions/runs/48786531202).
+
 ## [1.33.1] - 2026-12-11
 
 ### Fixed
