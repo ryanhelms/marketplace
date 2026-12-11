@@ -3,7 +3,63 @@
 // Zero Node.js host imports — executes identically in browsers, Workers, and Node 24+.
 
 export const SCHEMA_VERSION = 1 as const;
-export const CORE_VERSION = '0.2.0' as const;
+export const CORE_VERSION = '0.3.0' as const;
+
+export const DEFAULT_ROADMAP_BRANCH = 'northstar-roadmap' as const;
+export const DEFAULT_ROADMAP_REF = 'refs/heads/northstar-roadmap' as const;
+export const STORE_MARKER_FILE = '.northstar/store.json' as const;
+
+export const WIKI_PROJECTION_MODES = ['auto', 'off'] as const;
+export type WikiProjectionMode = (typeof WIKI_PROJECTION_MODES)[number];
+
+export type WikiProbeState = 'disabled' | 'uninitialized' | 'ready' | 'error';
+export type ProjectionState = 'current' | 'skipped' | 'degraded' | 'conflict' | 'unavailable';
+export type NextStorageAction = 'enable-wiki' | 'create-first-page' | 'resolve-conflict' | null;
+
+export type PageMap = Readonly<Record<string, string>>;
+
+export interface StoreMarker {
+  readonly schema: 1;
+  readonly repo: string;
+}
+
+export interface StoreSnapshot {
+  readonly ref: string;
+  readonly revision: string | null;
+  readonly pages: PageMap;
+  readonly marker: StoreMarker | null;
+}
+
+export interface ReconcileDriftEntry {
+  readonly page: string;
+  readonly wikiRevision: string | null;
+}
+
+export interface ReconcileConflictEntry {
+  readonly page: string;
+  readonly reason: 'divergent-trajectory-edits' | 'wiki-trajectory-deleted' | 'untracked-wiki-trajectory' | 'invalid-wiki-trajectory';
+  readonly branchRevision: string | null;
+  readonly wikiRevision: string | null;
+}
+
+export interface StorageStatusSummary {
+  readonly canonicalRef: string;
+  readonly canonicalBranch: string;
+  readonly canonicalSha: string | null;
+  readonly initialized: boolean;
+  readonly created?: boolean | undefined;
+  readonly wikiState: WikiProbeState;
+  readonly projectionState: ProjectionState;
+  readonly wikiUrl: string;
+  readonly branchUrl: string;
+  readonly pageUrls: Readonly<Record<string, string>>;
+  readonly published: readonly string[];
+  readonly imported: readonly string[];
+  readonly drift: readonly ReconcileDriftEntry[];
+  readonly conflicts: readonly ReconcileConflictEntry[];
+  readonly nextAction: NextStorageAction;
+  readonly message: string | null;
+}
 
 export const TIERS = [
   'north-star',
@@ -318,6 +374,19 @@ export type SyncCommand =
       readonly issueNumber: number;
     }
   | {
+      readonly kind: 'CommitRoadmap';
+      readonly ref: string;
+      readonly baseRevision: string | null;
+      readonly files: Record<string, string>;
+      readonly commitMessage: string;
+      readonly push: boolean;
+    }
+  | {
+      readonly kind: 'ReconcileWiki';
+      readonly mode: WikiProjectionMode;
+      readonly push: boolean;
+    }
+  | {
       readonly kind: 'PublishWiki';
       readonly files: Record<string, string>;
       readonly commitMessage: string;
@@ -338,6 +407,11 @@ export interface DomainEventMap {
   'dead-letter:recorded': DeadLetterEntry;
   'sync:planned': { readonly repo: string; readonly autonomyMode: AutonomyMode; readonly commandCount: number };
   'sync:completed': { readonly repo: string; readonly autonomyMode: AutonomyMode; readonly ok: boolean };
+  'storage:committed': { readonly repo: string; readonly ref: string; readonly revision: string };
+  'storage:conflict': { readonly repo: string; readonly reason: string; readonly page?: string };
+  'wiki:published': { readonly repo: string; readonly files: readonly string[]; readonly revision: string | null };
+  'wiki:imported': { readonly repo: string; readonly page: string; readonly branchRevision: string | null };
+  'wiki:drift': { readonly repo: string; readonly page: string; readonly wikiRevision: string | null };
   'explorer:step-selected': { readonly stepId: string | null };
   'explorer:filter-changed': { readonly tier: StepTier | 'all'; readonly horizon: StepHorizon | 'all' };
 }

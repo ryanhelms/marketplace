@@ -228,6 +228,14 @@ const TrajectoryWikiEditedRule: WebhookRuleStrategy = {
   route(ctx) {
     return [
       {
+        target: 'github-fast-path-sync',
+        priority: 'immediate',
+        autonomyMode: 'full-auto',
+        repo: ctx.repo,
+        githubActions: ['reconcile-wiki'],
+        reason: `Reconcile human (${ctx.actor}) /wiki/Trajectory edit into canonical northstar-roadmap branch before re-alignment.`,
+      },
+      {
         target: 'agent-bus-room',
         priority: 'immediate',
         autonomyMode: 'full-auto',
@@ -240,7 +248,7 @@ const TrajectoryWikiEditedRule: WebhookRuleStrategy = {
         priority: 'immediate',
         autonomyMode: 'full-auto',
         repo: ctx.repo,
-        focusPrompt: `Trajectory.md was updated by ${ctx.actor}. Re-align North Star objectives, verify Non-Goals, re-score priorities, and regenerate the Roadmap DAG.`,
+        focusPrompt: `Trajectory.md was updated by ${ctx.actor}. Reconcile canonical branch import, re-align North Star objectives, verify Non-Goals, re-score priorities, and regenerate the Roadmap DAG.`,
         reason: 'Human North Star update requires full Claude + Codex + Antigravity re-alignment.',
       },
       {
@@ -249,6 +257,32 @@ const TrajectoryWikiEditedRule: WebhookRuleStrategy = {
         autonomyMode: 'full-auto',
         repo: ctx.repo,
         reason: 'Kickstart Antigravity coordinator for Trajectory update.',
+      },
+    ];
+  },
+};
+
+const WikiPageReconcileRule: WebhookRuleStrategy = {
+  name: 'wiki-page-reconcile',
+  matches(ctx) {
+    if (ctx.event !== 'gollum') return false;
+    const pages = Array.isArray(ctx.payload.pages) ? ctx.payload.pages : [];
+    return pages.length > 0;
+  },
+  route(ctx) {
+    const pages = Array.isArray(ctx.payload.pages) ? ctx.payload.pages : [];
+    const names = pages
+      .map((p) => String(asRecord(p).page_name ?? asRecord(p).title ?? 'page'))
+      .slice(0, 5)
+      .join(', ');
+    return [
+      {
+        target: 'github-fast-path-sync',
+        priority: 'immediate',
+        autonomyMode: 'full-auto',
+        repo: ctx.repo,
+        githubActions: ['reconcile-wiki'],
+        reason: `Wiki page event (${names}) by ${ctx.actor} — reconcile canonical northstar-roadmap projection into /wiki/*.`,
       },
     ];
   },
@@ -486,6 +520,7 @@ const DiscussionActivityRule: WebhookRuleStrategy = {
 /** Fixed ordered strategy table for Content-Based Webhook Routing. */
 export const DEFAULT_WEBHOOK_RULES: readonly WebhookRuleStrategy[] = Object.freeze([
   TrajectoryWikiEditedRule,
+  WikiPageReconcileRule,
   HumanPinLabelRule,
   TrackedIssueClosedRule,
   MentionCommandRule,

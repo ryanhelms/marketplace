@@ -6,6 +6,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { parseRegistryMarkdown } from '../lib/core/registry-codec.mts';
 import { renderSidebar, renderSwarmStatement, renderTrajectoryTemplate } from '../lib/core/renderers.mts';
+import { isWikiProjectionMode } from '../lib/core/storage.mts';
 import {
   CORE_VERSION,
   DEFAULT_AUTONOMY_MODE,
@@ -15,9 +16,10 @@ import {
   type PeerMode,
   type RoadmapRegistry,
   type RoadmapRegistryInput,
+  type WikiProjectionMode,
   normalizeStep,
 } from '../lib/core/types.mts';
-import { NorthstarRuntimeFacade, detectEnvironment, detectRepo } from '../lib/runtime/github-adapter.mts';
+import { NorthstarRuntimeFacade } from '../lib/runtime/github-adapter.mts';
 import { serveAgentBusExtension } from '../lib/runtime/agent-bus-extension.mts';
 import { serveMcp } from '../lib/runtime/mcp-server.mts';
 
@@ -71,12 +73,13 @@ function printHelp(): void {
 Usage:
   northstar mcp
   northstar extension
-  northstar status [--repo <owner/name>] [--repo-path <dir>]
-  northstar init [--repo <owner/name>] [--repo-path <dir>] [--vision <text>] [--dry-run] [--no-push]
-  northstar harvest [--repo <owner/name>] [--repo-path <dir>] [--limit <n>]
+  northstar status [--repo <owner/name>] [--repo-path <dir>] [--wiki auto|off]
+  northstar init [--repo <owner/name>] [--repo-path <dir>] [--vision <text>] [--trajectory <Trajectory.md>] [--wiki auto|off] [--enable-wiki] [--open-wiki] [--dry-run] [--no-push]
+  northstar reconcile [--repo <owner/name>] [--repo-path <dir>] [--wiki auto|off] [--dry-run] [--no-push]
+  northstar harvest [--repo <owner/name>] [--repo-path <dir>] [--limit <n>] [--wiki auto|off]
   northstar validate --file <Roadmap-Registry.md|registry.json>
   northstar render --file <Roadmap-Registry.md|registry.json> [--out-dir <dir>]
-  northstar sync --file <Roadmap-Registry.md|registry.json> [--mode full-auto|wiki-auto|review] [--project <num>] [--dry-run]
+  northstar sync --file <Roadmap-Registry.md|registry.json> [--trajectory <Trajectory.md>] [--base-revision <sha>] [--wiki auto|off] [--mode full-auto|wiki-auto|review] [--project <num>] [--dry-run] [--no-push]
   northstar swarm-statement [--repo <owner/name>] [--mode full-auto|wiki-auto|review] [--peer-mode hybrid|bus-only|cli-only] [--focus <text>] [--project <num>] [--json]
   northstar webhook-route --event <github-event> --file <payload.json> [--delivery-id <uuid>]
   northstar template <trajectory|sidebar|labels> [--repo <owner/name>]
@@ -105,31 +108,63 @@ async function main(): Promise<void> {
 
   const runtime = new NorthstarRuntimeFacade();
 
+  const parseWikiMode = (): WikiProjectionMode | null => {
+    if (flags.wiki === undefined) return 'auto';
+    if (typeof flags.wiki === 'string' && isWikiProjectionMode(flags.wiki)) return flags.wiki;
+    console.error('Error: --wiki must be "auto" or "off"');
+    process.exitCode = 1;
+    return null;
+  };
+
   if (cmd === 'status') {
+    const wikiMode = parseWikiMode();
+    if (!wikiMode) return;
     const repoPath = typeof flags['repo-path'] === 'string' ? path.resolve(flags['repo-path']) : process.cwd();
-    console.log(
-      JSON.stringify(
-        {
-          ok: true,
-          version: CORE_VERSION,
-          defaultAutonomyMode: DEFAULT_AUTONOMY_MODE,
-          environment: detectEnvironment(),
-          repo: detectRepo(repoPath, typeof flags.repo === 'string' ? flags.repo : null),
-        },
-        null,
-        2,
-      ),
-    );
+    const result = runtime.status({
+      repoPath,
+      repo: typeof flags.repo === 'string' ? flags.repo : null,
+      wikiMode,
+    });
+    console.log(JSON.stringify(result, null, 2));
+    if (!result.ok) process.exitCode = 1;
     return;
   }
 
   if (cmd === 'init') {
+    const wikiMode = parseWikiMode();
+    if (!wikiMode) return;
+    if (wikiMode === 'off' && flags['enable-wiki']) {
+      console.error('Error: cannot combine --wiki off with --enable-wiki');
+      process.exitCode = 1;
+      return;
+    }
+    const trajectory =
+      typeof flags.trajectory === 'string' ? fs.readFileSync(path.resolve(flags.trajectory), 'utf8') : undefined;
     const result = runtime.initRepository({
       repoPath: typeof flags['repo-path'] === 'string' ? path.resolve(flags['repo-path']) : process.cwd(),
       repo: typeof flags.repo === 'string' ? flags.repo : null,
       vision: typeof flags.vision === 'string' ? flags.vision : '',
+      trajectory,
+      wikiMode,
+      enableWiki: Boolean(flags['enable-wiki']),
+      openWiki: Boolean(flags['open-wiki']),
       dryRun: Boolean(flags['dry-run']),
-      pushWiki: !flags['no-push'],
+      push: !flags['no-push'],
+    });
+    console.log(JSON.stringify(result, null, 2));
+    if (!result.ok) process.exitCode = 1;
+    return;
+  }
+
+  if (cmd === 'reconcile') {
+    const wikiMode = parseWikiMode();
+    if (!wikiMode) return;
+    const result = runtime.reconcileWiki({
+      repoPath: typeof flags['repo-path'] === 'string' ? path.resolve(flags['repo-path']) : process.cwd(),
+      repo: typeof flags.repo === 'string' ? flags.repo : null,
+      wikiMode,
+      dryRun: Boolean(flags['dry-run']),
+      push: !flags['no-push'],
     });
     console.log(JSON.stringify(result, null, 2));
     if (!result.ok) process.exitCode = 1;
@@ -137,10 +172,13 @@ async function main(): Promise<void> {
   }
 
   if (cmd === 'harvest') {
+    const wikiMode = parseWikiMode();
+    if (!wikiMode) return;
     const result = runtime.harvest({
       repoPath: typeof flags['repo-path'] === 'string' ? path.resolve(flags['repo-path']) : process.cwd(),
       repo: typeof flags.repo === 'string' ? flags.repo : null,
       commitLimit: typeof flags.limit === 'string' ? Number.parseInt(flags.limit, 10) : 40,
+      wikiMode,
     });
     console.log(JSON.stringify(result, null, 2));
     if (!result.ok) process.exitCode = 1;
@@ -185,19 +223,27 @@ async function main(): Promise<void> {
   }
 
   if (cmd === 'sync') {
+    const wikiMode = parseWikiMode();
+    if (!wikiMode) return;
     if (typeof flags.file !== 'string') {
       console.error('Error: --file <path> is required');
       process.exitCode = 1;
       return;
     }
     const reg = loadRegistryFile(flags.file);
+    const trajectory =
+      typeof flags.trajectory === 'string' ? fs.readFileSync(path.resolve(flags.trajectory), 'utf8') : undefined;
     const result = runtime.syncAllSurfaces({
       repoPath: typeof flags['repo-path'] === 'string' ? path.resolve(flags['repo-path']) : process.cwd(),
       repo: typeof flags.repo === 'string' ? flags.repo : reg.repo,
       registry: reg,
+      trajectory,
+      baseRevision: typeof flags['base-revision'] === 'string' ? flags['base-revision'] : null,
+      wikiMode,
       autonomyMode: (typeof flags.mode === 'string' ? flags.mode : DEFAULT_AUTONOMY_MODE) as AutonomyMode,
       projectNumber: typeof flags.project === 'string' ? flags.project : null,
       dryRun: Boolean(flags['dry-run']),
+      push: !flags['no-push'],
     });
     console.log(JSON.stringify(result, null, 2));
     if (!result.ok) process.exitCode = 1;

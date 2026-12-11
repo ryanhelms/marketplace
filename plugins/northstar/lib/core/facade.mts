@@ -25,6 +25,14 @@ import {
   type SwarmStatementInput,
 } from './renderers.mts';
 import {
+  checkBaseRevision,
+  planReconcile,
+  resolveAllPageUrls,
+  resolvePageUrl,
+  type ReconcileInput,
+  type ReconcilePlan,
+} from './storage.mts';
+import {
   DEFAULT_AUTONOMY_MODE,
   DEFAULT_PEER_MODE,
   DEFAULT_PROMOTE_TIERS,
@@ -152,6 +160,7 @@ export class RoadmapCoreFacade {
     readonly projectNumber?: string | null | undefined;
     readonly existingIssueByStep?: ReadonlyMap<string, number> | undefined;
     readonly existingDiscussionByStep?: ReadonlySet<string> | undefined;
+    readonly pageUrls?: Readonly<Record<string, string>> | undefined;
   }): SyncCommand[] {
     const commands = this.#commandRouter.plan(options);
     this.bus.emit('sync:planned', {
@@ -181,5 +190,36 @@ export class RoadmapCoreFacade {
 
   async routeWebhook(req: IncomingWebhookRequest): Promise<WebhookRoutingDecision> {
     return this.#webhookProcessor.process(req);
+  }
+
+  planStorageReconcile(input: ReconcileInput): ReconcilePlan {
+    return planReconcile(input);
+  }
+
+  resolvePageUrl(
+    repo: string,
+    pageFile: string,
+    options: {
+      readonly wikiReadyAndCurrent: boolean;
+      readonly branch?: string | undefined;
+      readonly conflictedOrDriftedPages?: ReadonlySet<string> | undefined;
+    },
+  ): string {
+    return resolvePageUrl(repo, pageFile, options);
+  }
+
+  resolveAllPageUrls(
+    repo: string,
+    options: {
+      readonly wikiReadyAndCurrent: boolean;
+      readonly branch?: string | undefined;
+      readonly conflictedOrDriftedPages?: ReadonlySet<string> | undefined;
+    },
+  ): Record<string, string> {
+    return resolveAllPageUrls(repo, options);
+  }
+
+  checkBaseRevision(expected: string | null | undefined, actual: string | null) {
+    return checkBaseRevision(expected, actual);
   }
 }
