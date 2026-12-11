@@ -12,10 +12,75 @@ import { CORE_HARNESSES, VALID_HARNESSES } from './frontmatter.mjs';
 const RULEBOOK_PLUGIN_ROOT = path.resolve(fileURLToPath(new URL('..', import.meta.url)));
 const RULEBOOK_PKG = JSON.parse(fs.readFileSync(path.join(RULEBOOK_PLUGIN_ROOT, 'package.json'), 'utf8'));
 
-export const SPI_VERSION = '0.1';
+export const SPI_VERSION = '0.2';
 export const HARNESS_DISCOVERY_CONTRACT = 'harness-discovery@1';
+export const HARNESS_DISCOVERY_CONTRACT_RANGE = '^1.0.0';
 export const POLICY_GUARD_CONTRACT = 'policy-guard@1';
+export const POLICY_GUARD_CONTRACT_VERSION = '1.0.0';
 const BIND_ENV_VAR = 'HARNESS_SPI_BIND_HARNESS_DISCOVERY_V1';
+
+const SEMVER_RE = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-([0-9A-Za-z.-]+))?(?:\+[0-9A-Za-z.-]+)?$/;
+
+function parseSemverLite(v) {
+  const m = String(v || '').trim().match(SEMVER_RE);
+  if (!m) return null;
+  return { major: Number(m[1]), minor: Number(m[2]), patch: Number(m[3]), pre: m[4] ? m[4].split('.') : [] };
+}
+
+function cmpSemverLite(a, b) {
+  if (a.major !== b.major) return a.major - b.major;
+  if (a.minor !== b.minor) return a.minor - b.minor;
+  if (a.patch !== b.patch) return a.patch - b.patch;
+  if (a.pre.length === 0 && b.pre.length === 0) return 0;
+  if (a.pre.length === 0) return 1;
+  if (b.pre.length === 0) return -1;
+  for (let i = 0; i < Math.max(a.pre.length, b.pre.length); i += 1) {
+    if (i >= a.pre.length) return -1;
+    if (i >= b.pre.length) return 1;
+    if (a.pre[i] === b.pre[i]) continue;
+    const an = /^\d+$/.test(a.pre[i]);
+    const bn = /^\d+$/.test(b.pre[i]);
+    if (an && bn) return Number(a.pre[i]) - Number(b.pre[i]);
+    if (an) return -1;
+    if (bn) return 1;
+    return a.pre[i] < b.pre[i] ? -1 : 1;
+  }
+  return 0;
+}
+
+function satisfiesRangeLite(version, range) {
+  if (!range || range === '*') return true;
+  const sv = typeof version === 'string' ? parseSemverLite(version) : version;
+  if (!sv) return false;
+  for (const branch of String(range).split('||')) {
+    const tokens = branch.trim().split(/\s+/).filter(Boolean);
+    if (tokens.length === 0) continue;
+    let ok = true;
+    let preMatch = false;
+    for (const tok of tokens) {
+      if (tok === '*' || tok === 'x' || tok === 'X') continue;
+      const m = tok.match(/^(<=|>=|<|>|=|\^|~)?(.+)$/);
+      if (!m) { ok = false; break; }
+      const op = m[1] || '=';
+      const tv = parseSemverLite(m[2]);
+      if (!tv) { ok = false; break; }
+      if (tv.pre.length > 0 && tv.major === sv.major && tv.minor === sv.minor && tv.patch === sv.patch) preMatch = true;
+      if (op === '^') {
+        const upper = tv.major > 0 ? { major: tv.major + 1, minor: 0, patch: 0, pre: [] } : tv.minor > 0 ? { major: 0, minor: tv.minor + 1, patch: 0, pre: [] } : { major: 0, minor: 0, patch: tv.patch + 1, pre: [] };
+        if (cmpSemverLite(sv, tv) < 0 || cmpSemverLite(sv, upper) >= 0) ok = false;
+      } else if (op === '~') {
+        const upper = { major: tv.major, minor: tv.minor + 1, patch: 0, pre: [] };
+        if (cmpSemverLite(sv, tv) < 0 || cmpSemverLite(sv, upper) >= 0) ok = false;
+      } else {
+        const cmp = cmpSemverLite(sv, tv);
+        if ((op === '=' && cmp !== 0) || (op === '>' && cmp <= 0) || (op === '>=' && cmp < 0) || (op === '<' && cmp >= 0) || (op === '<=' && cmp > 0)) ok = false;
+      }
+      if (!ok) break;
+    }
+    if (ok && (sv.pre.length === 0 || preMatch)) return true;
+  }
+  return false;
+}
 
 export function resolveSpiHome(env = process.env) {
   if (env.HARNESS_SPI_HOME && String(env.HARNESS_SPI_HOME).trim()) {
@@ -99,14 +164,15 @@ function getTransportCfg(desc, kind) {
   return null;
 }
 
-function resolveDiscoveryCandidate({ env = process.env, workspaceRoot = null, provider = null } = {}) {
+function resolveDiscoveryCandidate({ env = process.env, workspaceRoot = null, provider = null, contractRange = HARNESS_DISCOVERY_CONTRACT_RANGE } = {}) {
   // Tier 1: Programmatic Constructor DI
   if (provider && typeof provider === 'object') {
+    const ver = provider.contractVersion || '1.0.0';
     return {
       tier: 'injected',
       directive: provider.id || 'injected-provider',
-      winner: { kind: 'injected', id: provider.id || 'injected-provider', provider },
-      candidates: [{ id: provider.id || 'injected-provider', status: 'selected', tier: 'injected', transport: 'injected' }],
+      winner: { kind: 'injected', id: provider.id || 'injected-provider', contractVersion: ver, provider },
+      candidates: [{ id: provider.id || 'injected-provider', status: 'selected', tier: 'injected', contractVersion: ver, transport: 'injected' }],
     };
   }
 
@@ -122,6 +188,7 @@ function resolveDiscoveryCandidate({ env = process.env, workspaceRoot = null, pr
   const userBindings = readJsonSafe(path.join(resolveSpiHome(env), 'bindings.json'));
   const userBind = userBindings?.contracts?.[HARNESS_DISCOVERY_CONTRACT] || null;
   const disabledSet = new Set([...(userBind?.disabled || []), ...(wsBind?.disabled || [])]);
+  const activeRanges = [contractRange, wsBind?.contractRange, userBind?.contractRange].filter(Boolean);
 
   // Tier 5: Auto-discover registered providers under ~/.config/harness-spi/contracts/harness-discovery@1/providers/
   const dir = path.join(spiContractDir(HARNESS_DISCOVERY_CONTRACT, env), 'providers');
@@ -135,38 +202,51 @@ function resolveDiscoveryCandidate({ env = process.env, workspaceRoot = null, pr
       const desc = readJsonSafe(file);
       if (!desc || !desc.id || desc.contract !== HARNESS_DISCOVERY_CONTRACT) continue;
 
+      const effectiveVer = desc.contractVersion ? String(desc.contractVersion).trim() : '1.0.0';
+      const parsedVer = parseSemverLite(effectiveVer);
+      if (!parsedVer || parsedVer.major !== 1) {
+        candidates.push({ id: desc.id, status: 'skipped', reason: 'invalid-contract-version', contractVersion: effectiveVer, transport: desc.transport });
+        continue;
+      }
       if (desc.enabled === false) {
-        candidates.push({ id: desc.id, status: 'skipped', reason: 'disabled-in-descriptor', transport: desc.transport });
+        candidates.push({ id: desc.id, status: 'skipped', reason: 'disabled-in-descriptor', contractVersion: effectiveVer, transport: desc.transport });
         continue;
       }
       if (disabledSet.has(desc.id)) {
-        candidates.push({ id: desc.id, status: 'skipped', reason: 'disabled-by-binding', transport: desc.transport });
+        candidates.push({ id: desc.id, status: 'skipped', reason: 'disabled-by-binding', contractVersion: effectiveVer, transport: desc.transport });
+        continue;
+      }
+      const failedRange = activeRanges.find((r) => !satisfiesRangeLite(parsedVer, r));
+      if (failedRange) {
+        candidates.push({ id: desc.id, status: 'skipped', reason: 'version-mismatch', detail: `${effectiveVer} does not satisfy ${failedRange}`, contractVersion: effectiveVer, transport: desc.transport });
         continue;
       }
       const perms = checkDescriptorPerms(file);
       if (!perms.ok && ['exec', 'ipc', 'hybrid'].includes(desc.transport)) {
-        candidates.push({ id: desc.id, status: 'skipped', reason: perms.reason, transport: desc.transport });
+        candidates.push({ id: desc.id, status: 'skipped', reason: perms.reason, contractVersion: effectiveVer, transport: desc.transport });
         continue;
       }
       const stateCfg = getTransportCfg(desc, 'state');
       const staticCfg = getTransportCfg(desc, 'static');
       const execCfg = getTransportCfg(desc, 'exec');
       if (desc.transport === 'state' && stateCfg?.registryFile && !fs.existsSync(expandTilde(stateCfg.registryFile, env))) {
-        candidates.push({ id: desc.id, status: 'skipped', reason: 'stale', transport: 'state' });
+        candidates.push({ id: desc.id, status: 'skipped', reason: 'stale', contractVersion: effectiveVer, transport: 'state' });
         continue;
       }
       if (!stateCfg && !staticCfg && !execCfg) {
-        candidates.push({ id: desc.id, status: 'skipped', reason: 'unsupported-sync-transport', transport: desc.transport });
+        candidates.push({ id: desc.id, status: 'skipped', reason: 'unsupported-sync-transport', contractVersion: effectiveVer, transport: desc.transport });
         continue;
       }
-      eligible.push({ kind: 'registry', id: desc.id, file, descriptor: desc });
-      candidates.push({ id: desc.id, status: 'eligible', priority: Number(desc.priority ?? 100), transport: desc.transport });
+      eligible.push({ kind: 'registry', id: desc.id, file, descriptor: desc, contractVersion: effectiveVer, parsedVer });
+      candidates.push({ id: desc.id, status: 'eligible', contractVersion: effectiveVer, priority: Number(desc.priority ?? 100), transport: desc.transport });
     }
   }
 
   eligible.sort((a, b) => {
     const p = Number(b.descriptor.priority ?? 100) - Number(a.descriptor.priority ?? 100);
-    return p !== 0 ? p : a.id.localeCompare(b.id);
+    if (p !== 0) return p;
+    const v = cmpSemverLite(b.parsedVer, a.parsedVer);
+    return v !== 0 ? v : a.id.localeCompare(b.id);
   });
 
   if (envVal) {
@@ -263,6 +343,7 @@ function invokeDiscoverySync(winner, op, params, env) {
         spi: SPI_VERSION,
         id: `rb_${crypto.randomBytes(4).toString('hex')}`,
         contract: HARNESS_DISCOVERY_CONTRACT,
+        contractVersion: winner.contractVersion || '1.0.0',
         op,
         params,
         context: { caller: `rulebook@${RULEBOOK_PKG.version}` },
@@ -376,21 +457,23 @@ export function detectActiveHarnesses({ scope = 'global', repoRoot = null, env =
   };
 }
 
-export function explainHarnessDiscovery({ env = process.env, workspaceRoot = null, provider = null } = {}) {
-  const plan = resolveDiscoveryCandidate({ env, workspaceRoot, provider });
+export function explainHarnessDiscovery({ env = process.env, workspaceRoot = null, provider = null, contractRange = HARNESS_DISCOVERY_CONTRACT_RANGE } = {}) {
+  const plan = resolveDiscoveryCandidate({ env, workspaceRoot, provider, contractRange });
   return {
     ok: true,
     contract: HARNESS_DISCOVERY_CONTRACT,
+    contractRange,
     spiHome: resolveSpiHome(env),
     winningTier: plan.tier,
     directive: plan.directive,
     winner: plan.winner
       ? {
           id: plan.winner.id,
+          contractVersion: plan.winner.contractVersion || '1.0.0',
           transport: plan.winner.kind === 'injected' ? 'injected' : plan.winner.descriptor.transport,
           features: plan.winner.kind === 'injected' ? plan.winner.provider.features || [] : plan.winner.descriptor.features || [],
         }
-      : { id: 'builtin-marker-discovery', transport: 'builtin', features: ['detect', 'resolve-homes'] },
+      : { id: 'builtin-marker-discovery', contractVersion: '1.0.0', transport: 'builtin', features: ['detect', 'resolve-homes'] },
     candidates: plan.candidates,
   };
 }
@@ -452,6 +535,7 @@ export function registerPolicyGuardProvider({ env = process.env, enabled = true 
   const descriptor = {
     spiVersion: SPI_VERSION,
     contract: POLICY_GUARD_CONTRACT,
+    contractVersion: POLICY_GUARD_CONTRACT_VERSION,
     id: 'rulebook-execpolicy',
     name: 'Rulebook Canonical Policy Guard',
     version: RULEBOOK_PKG.version,
