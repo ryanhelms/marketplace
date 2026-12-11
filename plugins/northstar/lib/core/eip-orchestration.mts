@@ -459,6 +459,7 @@ export class SyncCommandRouter {
     readonly projectNumber?: string | null | undefined;
     readonly existingIssueByStep?: ReadonlyMap<string, number> | undefined;
     readonly existingDiscussionByStep?: ReadonlySet<string> | undefined;
+    readonly pageUrls?: Readonly<Record<string, string>> | undefined;
   }): SyncCommand[] {
     const mode = options.autonomyMode ?? DEFAULT_AUTONOMY_MODE;
     const policy = resolveAutonomyPolicy(mode);
@@ -495,7 +496,7 @@ export class SyncCommandRouter {
           stepId: step.id,
           issueNumber: issueNum,
           title: `[${step.id}] ${step.title}`,
-          body: renderIssueBody(step, { repo: options.registry.repo, stepToIssue }),
+          body: renderIssueBody(step, { repo: options.registry.repo, stepToIssue, pageUrls: options.pageUrls }),
           labels: labelsForStep(step),
           milestone: step.github.milestone,
           closeAsCompleted: step.status === 'shipped',
@@ -515,7 +516,7 @@ export class SyncCommandRouter {
           kind: 'CreateDiscussion',
           stepId: step.id,
           title: `[Northstar ${discussionKind}] ${step.id}: ${step.title}`,
-          body: renderDiscussionBody(step, { repo: options.registry.repo, kind: discussionKind }),
+          body: renderDiscussionBody(step, { repo: options.registry.repo, kind: discussionKind, pageUrls: options.pageUrls }),
           discussionKind,
         });
       }

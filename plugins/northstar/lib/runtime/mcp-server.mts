@@ -16,6 +16,7 @@ import {
   DEFAULT_PROMOTE_TIERS,
   PEER_MODES,
   STANDARD_LABELS,
+  WIKI_PROJECTION_MODES,
   nextStepId,
   normalizeStep,
   type AutonomyMode,
@@ -27,14 +28,10 @@ import {
   type RoadmapRegistryInput,
   type RoadmapStepInput,
   type StepTier,
+  type WikiProjectionMode,
 } from '../core/types.mts';
 import { DEFAULT_WEBHOOK_RULES } from '../core/webhook-router.mts';
-import {
-  NorthstarRuntimeFacade,
-  defaultWikiCacheDir,
-  detectEnvironment,
-  detectRepo,
-} from './github-adapter.mts';
+import { NorthstarRuntimeFacade, detectRepo } from './github-adapter.mts';
 
 const MAX_FRAME_BYTES = 4 * 1024 * 1024;
 const PROTOCOL_VERSIONS = ['2025-11-25', '2025-06-18', '2025-03-26', '2024-11-05'] as const;
@@ -123,14 +120,13 @@ function loadRegistryInput(args: Record<string, unknown>, runtime: NorthstarRunt
     return parseRegistryMarkdown(raw);
   }
   const repoPath = typeof args.repo_path === 'string' ? path.resolve(args.repo_path) : defaultCwd;
-  const info = detectRepo(repoPath, typeof args.repo === 'string' ? args.repo : null);
-  if (!info.ok) throw new Error(info.error);
-  const wikiDir = defaultWikiCacheDir(info.repo);
-  const wiki = runtime.wikiAdapter.cloneOrRefresh(info.repo, wikiDir);
-  if (!wiki.wikiInitialized) throw new Error(wiki.message ?? 'Wiki is not initialized');
-  const pages = runtime.wikiAdapter.readPages(wikiDir);
-  if (!pages.registry) throw new Error(`No Roadmap-Registry.md found in ${info.repo} wiki. Run northstar_init first.`);
-  return parseRegistryMarkdown(pages.registry);
+  const loaded = runtime.loadCanonicalRegistry({
+    repoPath,
+    repo: typeof args.repo === 'string' ? args.repo : null,
+    wikiMode: (args.wiki as WikiProjectionMode | undefined) ?? 'auto',
+    dryRun: Boolean(args.dry_run),
+  });
+  return loaded.registry;
 }
 
 function buildResources() {
@@ -180,49 +176,27 @@ function buildToolDefinitions(runtime: NorthstarRuntimeFacade, defaultCwd: strin
     {
       name: 'northstar_status',
       description:
-        'Inspect Northstar readiness for a repository: detected GitHub repo, Wiki/Discussions availability, installed CLIs (gh, claude, codex, agent-bus), and current North Star scorecard.',
-      inputSchema: { type: 'object', additionalProperties: false, properties: { repo_path: repoPathProp, repo: repoProp } },
-      handler: (a) => {
-        const repoPath = typeof a.repo_path === 'string' ? path.resolve(a.repo_path) : defaultCwd;
-        const environment = detectEnvironment();
-        const repo = detectRepo(repoPath, typeof a.repo === 'string' ? a.repo : null);
-        if (!repo.ok) return { ok: true, version: CORE_VERSION, environment, repo };
-        const wikiDir = defaultWikiCacheDir(repo.repo);
-        const wiki = runtime.wikiAdapter.cloneOrRefresh(repo.repo, wikiDir);
-        const pages = wiki.wikiInitialized ? runtime.wikiAdapter.readPages(wikiDir) : {};
-        let scorecard: unknown[] = [];
-        let counts: unknown = null;
-        if (pages.registry) {
-          try {
-            const analysis = analyzeGraph(parseRegistryMarkdown(pages.registry));
-            scorecard = analysis.scorecard;
-            counts = analysis.counts;
-          } catch {
-            // surfaced via harvest
-          }
-        }
-        return {
-          ok: true,
-          version: CORE_VERSION,
-          defaultAutonomyMode: DEFAULT_AUTONOMY_MODE,
-          environment,
-          repo,
-          wiki: {
-            initialized: wiki.wikiInitialized,
-            hasTrajectory: Boolean(pages.trajectory),
-            hasRegistry: Boolean(pages.registry),
-            hasRoadmap: Boolean(pages.roadmap),
-            message: wiki.message,
-          },
-          scorecard,
-          counts,
-        };
+        'Inspect Northstar readiness for a repository: detected GitHub repo, canonical refs/heads/northstar-roadmap storage, Wiki projection status, Discussions availability, installed CLIs (gh, claude, codex, agent-bus), and current North Star scorecard.',
+      inputSchema: {
+        type: 'object',
+        additionalProperties: false,
+        properties: {
+          repo_path: repoPathProp,
+          repo: repoProp,
+          wiki: { type: 'string', enum: WIKI_PROJECTION_MODES, description: 'Wiki projection probe mode ("auto" or "off").' },
+        },
       },
+      handler: (a) =>
+        runtime.status({
+          repoPath: typeof a.repo_path === 'string' ? path.resolve(a.repo_path) : defaultCwd,
+          repo: typeof a.repo === 'string' ? a.repo : null,
+          wikiMode: (a.wiki as WikiProjectionMode | undefined) ?? 'auto',
+        }),
     },
     {
       name: 'northstar_init',
       description:
-        'Bootstrap a repository for Northstar: creates standardized GitHub labels and initializes canonical GitHub Wiki pages (_Sidebar.md, Trajectory.md, Roadmap.md, Roadmap-Registry.md, Roadmap-Ideas.md, Roadmap-Log.md).',
+        'Zero-click day-0 bootstrap for Northstar: creates canonical orphan branch refs/heads/northstar-roadmap (importing any legacy Wiki), bootstraps standard GitHub labels, optionally enables Wiki via REST, and projects onto GitHub Wiki when ready.',
       inputSchema: {
         type: 'object',
         additionalProperties: false,
@@ -232,8 +206,11 @@ function buildToolDefinitions(runtime: NorthstarRuntimeFacade, defaultCwd: strin
           vision: { type: 'string', description: 'Optional initial Ultimate Vision paragraph for Trajectory.md.' },
           north_stars: { type: 'array', description: 'Optional list of { id, title, outcome } North Star objectives.' },
           non_goals: { type: 'array', description: 'Optional list of explicit Non-Goal strings.' },
-          dry_run: { type: 'boolean', description: 'Preview without mutating GitHub or pushing wiki.' },
-          push_wiki: { type: 'boolean', description: 'Commit and push initial wiki pages (default true).' },
+          wiki: { type: 'string', enum: WIKI_PROJECTION_MODES, description: 'Wiki projection mode ("auto" default, or "off").' },
+          enable_wiki: { type: 'boolean', description: 'Attempt to enable repository Wiki via GitHub API when disabled (requires Administration: write).' },
+          dry_run: { type: 'boolean', description: 'Preview without mutating GitHub or pushing branches/wiki.' },
+          push: { type: 'boolean', description: 'Commit and push canonical branch and Wiki projection (default true).' },
+          push_wiki: { type: 'boolean', description: 'Deprecated alias for push (default true).' },
         },
       },
       handler: (a) =>
@@ -243,8 +220,34 @@ function buildToolDefinitions(runtime: NorthstarRuntimeFacade, defaultCwd: strin
           vision: typeof a.vision === 'string' ? a.vision : '',
           northStars: Array.isArray(a.north_stars) ? (a.north_stars as NorthStarObjective[]) : undefined,
           nonGoals: Array.isArray(a.non_goals) ? (a.non_goals as string[]) : undefined,
+          wikiMode: (a.wiki as WikiProjectionMode | undefined) ?? 'auto',
+          enableWiki: Boolean(a.enable_wiki),
           dryRun: Boolean(a.dry_run),
-          pushWiki: a.push_wiki !== false,
+          push: a.push !== false && a.push_wiki !== false,
+        }),
+    },
+    {
+      name: 'northstar_reconcile',
+      description:
+        'Idempotently reconcile canonical refs/heads/northstar-roadmap with GitHub Wiki: imports unilateral human /wiki/Trajectory edits into the branch and projects managed pages to /wiki/* while preserving Home.md and reporting drift or conflicts.',
+      inputSchema: {
+        type: 'object',
+        additionalProperties: false,
+        properties: {
+          repo_path: repoPathProp,
+          repo: repoProp,
+          wiki: { type: 'string', enum: WIKI_PROJECTION_MODES, description: 'Wiki projection mode ("auto" default, or "off").' },
+          dry_run: { type: 'boolean', description: 'Preview reconciliation without pushing commits.' },
+          push: { type: 'boolean', description: 'Push branch imports and Wiki projection commits (default true).' },
+        },
+      },
+      handler: (a) =>
+        runtime.reconcileWiki({
+          repoPath: typeof a.repo_path === 'string' ? path.resolve(a.repo_path) : defaultCwd,
+          repo: typeof a.repo === 'string' ? a.repo : null,
+          wikiMode: (a.wiki as WikiProjectionMode | undefined) ?? 'auto',
+          dryRun: Boolean(a.dry_run),
+          push: a.push !== false,
         }),
     },
     {
@@ -397,6 +400,8 @@ function buildToolDefinitions(runtime: NorthstarRuntimeFacade, defaultCwd: strin
           repo: repoProp,
           registry: { type: 'object' },
           registry_markdown: { type: 'string' },
+          base_revision: { type: 'string', description: 'Expected canonical refs/heads/northstar-roadmap commit SHA for optimistic concurrency.' },
+          wiki: { type: 'string', enum: WIKI_PROJECTION_MODES, description: 'Wiki projection mode ("auto" default, or "off").' },
           autonomy_mode: { type: 'string', enum: AUTONOMY_MODES },
           promote_tiers: { type: 'array' },
           use_discussions: { type: 'boolean' },
@@ -409,6 +414,7 @@ function buildToolDefinitions(runtime: NorthstarRuntimeFacade, defaultCwd: strin
           focus: { type: 'string' },
           notes: { type: 'string' },
           dry_run: { type: 'boolean' },
+          push: { type: 'boolean' },
         },
       },
       handler: (a) => {
@@ -417,6 +423,8 @@ function buildToolDefinitions(runtime: NorthstarRuntimeFacade, defaultCwd: strin
           repoPath: typeof a.repo_path === 'string' ? path.resolve(a.repo_path) : defaultCwd,
           repo: typeof a.repo === 'string' ? a.repo : reg.repo,
           registry: reg,
+          baseRevision: typeof a.base_revision === 'string' ? a.base_revision : null,
+          wikiMode: (a.wiki as WikiProjectionMode | undefined) ?? 'auto',
           autonomyMode: (a.autonomy_mode as AutonomyMode | undefined) ?? DEFAULT_AUTONOMY_MODE,
           promoteTiers: Array.isArray(a.promote_tiers) ? (a.promote_tiers as StepTier[]) : DEFAULT_PROMOTE_TIERS,
           useDiscussions: a.use_discussions !== false,
@@ -429,6 +437,7 @@ function buildToolDefinitions(runtime: NorthstarRuntimeFacade, defaultCwd: strin
           focus: typeof a.focus === 'string' ? a.focus : undefined,
           notes: typeof a.notes === 'string' ? a.notes : undefined,
           dryRun: Boolean(a.dry_run),
+          push: a.push !== false,
         });
       },
     },

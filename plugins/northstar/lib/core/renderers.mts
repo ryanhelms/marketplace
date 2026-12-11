@@ -575,6 +575,7 @@ export class IssueBodyRendererStrategy implements ArtifactRendererStrategy<{
   readonly step: RoadmapStepInput;
   readonly repo?: string | undefined;
   readonly stepToIssue?: Readonly<Record<string, number>> | undefined;
+  readonly pageUrls?: Readonly<Record<string, string>> | undefined;
 }> {
   readonly kind = 'issue-body' as const;
 
@@ -582,12 +583,18 @@ export class IssueBodyRendererStrategy implements ArtifactRendererStrategy<{
     step,
     repo = 'owner/repo',
     stepToIssue = {},
+    pageUrls,
   }: {
     readonly step: RoadmapStepInput;
     readonly repo?: string | undefined;
     readonly stepToIssue?: Readonly<Record<string, number>> | undefined;
+    readonly pageUrls?: Readonly<Record<string, string>> | undefined;
   }): string {
     const s = normalizeStep(step);
+    const roadmapUrl = pageUrls?.['Roadmap.md'] ?? `https://github.com/${repo}/wiki/Roadmap`;
+    const trajectoryUrl = pageUrls?.['Trajectory.md'] ?? `https://github.com/${repo}/wiki/Trajectory`;
+    const roadmapLabel = roadmapUrl.includes('/wiki/') ? '/wiki/Roadmap' : 'Roadmap.md';
+    const trajectoryLabel = trajectoryUrl.includes('/wiki/') ? '/wiki/Trajectory' : 'Trajectory.md';
     const blockedLines = s.depends_on.map((depId) => {
       const issueNum = stepToIssue[depId];
       return issueNum ? `- Blocked by #${issueNum} (\`${depId}\`)` : `- Blocked by \`${depId}\``;
@@ -597,7 +604,7 @@ export class IssueBodyRendererStrategy implements ArtifactRendererStrategy<{
       `<!-- roadmap-id: ${s.id} -->`,
       '<!-- northstar:managed -->',
       '',
-      `> Synced by **Northstar** with [\`/wiki/Roadmap\`](https://github.com/${repo}/wiki/Roadmap) · [\`/wiki/Trajectory\`](https://github.com/${repo}/wiki/Trajectory)`,
+      `> Synced by **Northstar** with [\`${roadmapLabel}\`](${roadmapUrl}) · [\`${trajectoryLabel}\`](${trajectoryUrl})`,
       '',
       s.summary || s.rationale || '_Roadmap step synthesized from repository Trajectory._',
       '',
@@ -645,6 +652,7 @@ export class DiscussionBodyRendererStrategy implements ArtifactRendererStrategy<
   readonly step: RoadmapStepInput;
   readonly repo?: string | undefined;
   readonly kind?: 'brainstorm' | 'debate' | undefined;
+  readonly pageUrls?: Readonly<Record<string, string>> | undefined;
 }> {
   readonly kind = 'discussion-body' as const;
 
@@ -652,17 +660,23 @@ export class DiscussionBodyRendererStrategy implements ArtifactRendererStrategy<
     step,
     repo = 'owner/repo',
     kind = 'brainstorm',
+    pageUrls,
   }: {
     readonly step: RoadmapStepInput;
     readonly repo?: string | undefined;
     readonly kind?: 'brainstorm' | 'debate' | undefined;
+    readonly pageUrls?: Readonly<Record<string, string>> | undefined;
   }): string {
     const s = normalizeStep(step);
+    const ideasUrl = pageUrls?.['Roadmap-Ideas.md'] ?? `https://github.com/${repo}/wiki/Roadmap-Ideas`;
+    const trajectoryUrl = pageUrls?.['Trajectory.md'] ?? `https://github.com/${repo}/wiki/Trajectory`;
+    const ideasLabel = ideasUrl.includes('/wiki/') ? '/wiki/Roadmap-Ideas' : 'Roadmap-Ideas.md';
+    const trajectoryLabel = trajectoryUrl.includes('/wiki/') ? '/wiki/Trajectory' : 'Trajectory.md';
     return [
       `<!-- roadmap-id: ${s.id} -->`,
       `<!-- northstar-discussion-kind: ${kind} -->`,
       '',
-      `> Posted by **Northstar** from [\`/wiki/Roadmap-Ideas\`](https://github.com/${repo}/wiki/Roadmap-Ideas) · Guided by [\`/wiki/Trajectory\`](https://github.com/${repo}/wiki/Trajectory)`,
+      `> Posted by **Northstar** from [\`${ideasLabel}\`](${ideasUrl}) · Guided by [\`${trajectoryLabel}\`](${trajectoryUrl})`,
       '',
       `### ${s.title} (\`${s.id}\` · \`${s.tier}\`)`,
       '',
@@ -808,10 +822,18 @@ export const renderIdeasMarkdown = (
 ): string => RENDERER_REGISTRY.ideas.render({ registry, ...options });
 export const renderIssueBody = (
   step: RoadmapStepInput,
-  options?: { readonly repo?: string | undefined; readonly stepToIssue?: Readonly<Record<string, number>> | undefined },
+  options?: {
+    readonly repo?: string | undefined;
+    readonly stepToIssue?: Readonly<Record<string, number>> | undefined;
+    readonly pageUrls?: Readonly<Record<string, string>> | undefined;
+  },
 ): string => RENDERER_REGISTRY.issueBody.render({ step, ...options });
 export const renderDiscussionBody = (
   step: RoadmapStepInput,
-  options?: { readonly repo?: string | undefined; readonly kind?: 'brainstorm' | 'debate' | undefined },
+  options?: {
+    readonly repo?: string | undefined;
+    readonly kind?: 'brainstorm' | 'debate' | undefined;
+    readonly pageUrls?: Readonly<Record<string, string>> | undefined;
+  },
 ): string => RENDERER_REGISTRY.discussionBody.render({ step, ...options });
 export const renderSwarmStatement = (input?: SwarmStatementInput): string => RENDERER_REGISTRY.swarmStatement.render(input);
