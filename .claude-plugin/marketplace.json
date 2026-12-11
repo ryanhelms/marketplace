@@ -52,6 +52,11 @@
       "name": "harness-detection",
       "source": "./plugins/harness-detection",
       "description": "Real-time coding-agent harness discovery, self-evolving 16-harness catalog, live file watchers, atomic ~/.config/harness-detection/ registry, subscriber push triggers, and interactive fleet adoption wizard."
+    },
+    {
+      "name": "harness-spi",
+      "source": "./plugins/harness-spi",
+      "description": "Thin Harness SPI SDK + TCK plugin and SEP-1865 MCP Apps Studio referencing the AI-optimized HTTP framework catalog (MCP -> CLI -> HTTP)."
     }
   ]
 }
