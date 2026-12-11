@@ -51512,6 +51512,7 @@ var realExec = (cmd, args, options = {}) => new Promise((resolve2) => {
 import { chmod, mkdir, readFile as readFile4, writeFile } from "node:fs/promises";
 import { homedir as homedir2 } from "node:os";
 import { dirname, join as join3 } from "node:path";
+var MODSMITH_CLIENT_ID = "Ov23lioiA4r6SDhMsJcL";
 var KEYCHAIN_SERVICE = "modsmith-github";
 var GitHubAuth = class {
   #o;
@@ -51527,7 +51528,9 @@ var GitHubAuth = class {
     return this.#o.tokenFile ?? join3(homedir2(), ".config", "modsmith", "github-token");
   }
   get clientId() {
-    return this.#o.env["MODSMITH_GITHUB_CLIENT_ID"]?.trim() || null;
+    const fromEnv = this.#o.env["MODSMITH_GITHUB_CLIENT_ID"]?.trim();
+    if (fromEnv) return fromEnv;
+    return this.#o.defaultClientId === void 0 ? MODSMITH_CLIENT_ID : this.#o.defaultClientId;
   }
   /** Forget the cached answer, so the next call walks the chain again. */
   reset() {
@@ -51589,10 +51592,10 @@ var GitHubAuth = class {
       return null;
     }
   }
-  /** Starts GitHub's device flow. Needs MODSMITH_GITHUB_CLIENT_ID. */
+  /** Starts GitHub's device flow, with modsmith's OAuth App or MODSMITH_GITHUB_CLIENT_ID's. */
   async startDevice() {
     const clientId = this.clientId;
-    if (!clientId) throw new Error("MODSMITH_GITHUB_CLIENT_ID is not set, so the device flow is off.");
+    if (!clientId) throw new Error("No OAuth App client id is set (MODSMITH_GITHUB_CLIENT_ID), so the device flow is off.");
     const r2 = await this.#o.net.get("https://github.com/login/device/code", {
       method: "POST",
       headers: { Accept: "application/json", "Content-Type": "application/x-www-form-urlencoded" },
@@ -51799,7 +51802,7 @@ var signIn = (state, message, fields = {}) => ({
 var githubLoginView = viewSpec({
   name: "github_login",
   title: "Sign in to GitHub",
-  description: "[WRITE] Signs modsmith in to GitHub. With gh installed it returns the command to run in a terminal (an MCP server has no terminal of its own). Without gh, when an OAuth App client id is set in MODSMITH_GITHUB_CLIENT_ID, it starts GitHub's device flow and returns a code and a URL; call it again with check: true after entering the code. The token is saved in the macOS Keychain (or a 0600 file elsewhere) and never shown.",
+  description: "[WRITE] Signs modsmith in to GitHub. With gh installed it returns the command to run in a terminal (an MCP server has no terminal of its own). Without gh, it starts GitHub's device flow with modsmith's OAuth App (or the one MODSMITH_GITHUB_CLIENT_ID names) and returns a code and a URL; call it again with check: true after entering the code. The token is saved in the macOS Keychain (or a 0600 file elsewhere) and never shown.",
   inputSchema: loginInput,
   outputSchema: signInDataSchema,
   visibility: ["model", "app"],
@@ -52168,7 +52171,7 @@ function createServer(options) {
   const exec = options.exec ?? realExec;
   const now = options.now ?? (() => /* @__PURE__ */ new Date());
   const net = new Net({ ...options.fetch ? { fetch: options.fetch } : {}, ...options.minGapMs !== void 0 ? { minGapMs: options.minGapMs } : {}, now: () => now().getTime() });
-  const auth = new GitHubAuth({ env, exec, net, ...options.tokenFile ? { tokenFile: options.tokenFile } : {}, ...options.platform ? { platform: options.platform } : {} });
+  const auth = new GitHubAuth({ env, exec, net, ...options.tokenFile ? { tokenFile: options.tokenFile } : {}, ...options.platform ? { platform: options.platform } : {}, ...options.githubClientId !== void 0 ? { defaultClientId: options.githubClientId } : {} });
   const github = new GitHub(net, auth);
   const catalog = new Catalog(net, { now: () => now().getTime() });
   let build;
@@ -52181,7 +52184,7 @@ function createServer(options) {
   };
   const types = options.types ?? (async () => loadTypes({ env, build: await claudeBuild() }));
   return createCoreServer({
-    version: true ? "0.2.1" : "dev",
+    version: true ? "0.2.2" : "dev",
     instructions: INSTRUCTIONS,
     kb: createKnowledgeBase([{ origin: "shipped", root: options.knowledgeRoot, indexFile: options.indexFile }]),
     ratings: new Ratings(),
