@@ -7,6 +7,13 @@ All notable changes to this project are documented here. Versions follow
 
 ## [Unreleased]
 
+## [1.30.0] - 2026-12-11
+
+### Added
+
+- deploy crew 0.1.0 (#44) (1a81979)
+  Vendors crew 0.1.0 (was nothing) from ryanhelms/crew@7d3d80c, built, tested and strict-validated by ryanhelms/crew CI (https://github.com/ryanhelms/crew/actions/runs/48697283814).
+
 ## [1.29.0] - 2026-12-11
 
 ### Added
