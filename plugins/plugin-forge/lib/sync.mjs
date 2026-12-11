@@ -1,9 +1,10 @@
-// Sync helpers for canonical rulebook hub rules and @ryanhelms/* GitHub Packages dependencies.
+// Sync helpers for canonical rulebook hub rules, @ryanhelms/* GitHub Packages dependencies, and vendor.json checks.
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { locateRulebookCli } from './scaffold.mjs';
+import { runRulebookCliFallback } from './scaffold.mjs';
+import { RulebookEnginePort, SecretProviderPort } from './spi-port.mjs';
 
 function compareSemver(a, b) {
   const pa = a.split('-')[0].split('.').map(Number);
@@ -26,54 +27,115 @@ function isLegacyRulebookConfig(absRepo) {
   }
 }
 
-export function syncRules({ repoDir, check = false, fetch = false, migrate = false, env = process.env }) {
+export function syncRules({
+  repoDir,
+  check = false,
+  fetch = false,
+  migrate = false,
+  env = process.env,
+  rulebookProvider = null,
+}) {
   const absRepo = path.resolve(repoDir);
-  const cli = locateRulebookCli(env);
   let migration = null;
 
   if (migrate) {
-    if (!cli) {
+    const migOut = runRulebookCliFallback(['config', 'migrate', '--repo', absRepo, '--apply'], { cwd: absRepo, env });
+    if (!migOut.invoked) {
       return {
         ok: false,
         mode: 'rulebook-config-migrate',
-        error: 'Cannot migrate .rules/config.json to v3 because the rulebook CLI was not found locally.',
+        error: 'Cannot migrate .rules/config.json to v3 because no rulebook CLI was found on PATH or npx.',
+      };
+    }
+    if (migOut.status !== 0 || migOut.error) {
+      const raw = migOut.stdout ? String(migOut.stdout).trim() : '';
+      return {
+        ok: false,
+        mode: 'rulebook-config-migrate',
+        error: migOut.stderr ? String(migOut.stderr).trim() : raw || migOut.error?.message || `rulebook migrate exited ${migOut.status}`,
       };
     }
     try {
-      const migrateStdout = execFileSync(
-        process.execPath,
-        [cli, 'config', 'migrate', '--repo', absRepo, '--apply'],
-        { encoding: 'utf8', env, stdio: ['ignore', 'pipe', 'pipe'] },
-      );
-      migration = JSON.parse(migrateStdout);
-      if (fs.existsSync(path.join(absRepo, '.rules', 'sync.mjs'))) {
-        execFileSync(
-          process.execPath,
-          [cli, 'init', '--repo', absRepo, '--embed-sync'],
-          { encoding: 'utf8', env, stdio: ['ignore', 'pipe', 'pipe'] },
-        );
-        migration.refreshedEmbeddedSync = true;
-      }
+      migration = JSON.parse(String(migOut.stdout || '').trim());
     } catch (err) {
-      const raw = err.stdout ? String(err.stdout).trim() : '';
       return {
         ok: false,
         mode: 'rulebook-config-migrate',
-        error: err.stderr ? String(err.stderr).trim() : raw || err.message,
+        error: `Invalid JSON from rulebook config migrate: ${err.message}`,
+      };
+    }
+    if (fs.existsSync(path.join(absRepo, '.rules', 'sync.mjs'))) {
+      const initOut = runRulebookCliFallback(['init', '--repo', absRepo, '--embed-sync'], { cwd: absRepo, env });
+      if (initOut.invoked && initOut.status === 0) {
+        migration.refreshedEmbeddedSync = true;
+      }
+    }
+  }
+
+  // 1. Consult rulebook-engine@0.1 SPI provider first (status, effective-rules, sync).
+  const port = new RulebookEnginePort({ env, workspaceRoot: absRepo, provider: rulebookProvider });
+  let spiStatus = null;
+  let spiEffectiveRules = null;
+  if (port.hasProvider()) {
+    const statusRes = port.status({ repoRoot: absRepo });
+    if (statusRes.ok) spiStatus = statusRes.result;
+    const effRes = port.effectiveRules({ repoRoot: absRepo, scope: 'merged' });
+    if (effRes.ok) spiEffectiveRules = effRes.result;
+
+    const syncRes = port.sync({ repoRoot: absRepo, checkOnly: Boolean(check), fetch: Boolean(fetch) });
+    if (syncRes.ok) {
+      return {
+        ok: Boolean(syncRes.result?.synced),
+        mode: 'spi',
+        contract: 'rulebook-engine@0.1',
+        provider: syncRes.provider,
+        transport: syncRes.transport,
+        ...(migration ? { migration } : {}),
+        status: spiStatus,
+        effectiveRules: spiEffectiveRules,
+        result: syncRes.result,
+      };
+    }
+
+    if (syncRes.error?.code !== 'UNSUPPORTED_OP') {
+      return {
+        ok: false,
+        mode: 'spi',
+        contract: 'rulebook-engine@0.1',
+        provider: syncRes.provider,
+        transport: syncRes.transport,
+        ...(migration ? { migration } : {}),
+        status: spiStatus,
+        effectiveRules: spiEffectiveRules,
+        error: syncRes.error?.message || 'rulebook-engine@0.1 sync failed',
       };
     }
   }
 
-  if (cli && fetch) {
-    const args = [cli, 'hub', 'sync', '--repo', absRepo, '--fetch'];
+  // 2. Zero-provider (or UNSUPPORTED_OP sync) fallback: PATH / npx CLI when fetch is requested.
+  if (fetch) {
+    const args = ['hub', 'sync', '--repo', absRepo, '--fetch'];
     if (check) args.push('--check');
-    try {
-      const stdout = execFileSync(process.execPath, args, { encoding: 'utf8', env, stdio: ['ignore', 'pipe', 'pipe'] });
-      return { ok: true, mode: 'rulebook-hub-sync', ...(migration ? { migration } : {}), result: JSON.parse(stdout) };
-    } catch (err) {
-      const rawStdout = err.stdout ? String(err.stdout).trim() : '';
-      const rawStderr = err.stderr ? String(err.stderr).trim() : '';
-      const combined = rawStderr || rawStdout || err.message;
+    const fetchOut = runRulebookCliFallback(args, { cwd: absRepo, env });
+    if (fetchOut.invoked) {
+      const rawStdout = fetchOut.stdout ? String(fetchOut.stdout).trim() : '';
+      const rawStderr = fetchOut.stderr ? String(fetchOut.stderr).trim() : '';
+      if (fetchOut.status === 0 && !fetchOut.error) {
+        try {
+          return {
+            ok: true,
+            mode: 'path-fallback',
+            cli: fetchOut.runner,
+            ...(migration ? { migration } : {}),
+            ...(spiStatus ? { status: spiStatus } : {}),
+            ...(spiEffectiveRules ? { effectiveRules: spiEffectiveRules } : {}),
+            result: JSON.parse(rawStdout),
+          };
+        } catch {
+          return { ok: true, mode: 'path-fallback', cli: fetchOut.runner, ...(migration ? { migration } : {}), result: { raw: rawStdout } };
+        }
+      }
+      const combined = rawStderr || rawStdout || fetchOut.error?.message || `rulebook hub sync exited ${fetchOut.status}`;
       const needsMigration = isLegacyRulebookConfig(absRepo) || /v3 migration|config_migration_required/i.test(combined);
       let parsed = null;
       try {
@@ -83,7 +145,7 @@ export function syncRules({ repoDir, check = false, fetch = false, migrate = fal
       }
       return {
         ok: false,
-        mode: 'rulebook-hub-sync',
+        mode: 'path-fallback',
         ...(migration ? { migration } : {}),
         ...(needsMigration
           ? {
@@ -98,13 +160,21 @@ export function syncRules({ repoDir, check = false, fetch = false, migrate = fal
     }
   }
 
+  // 3. Embedded repo-local .rules/sync.mjs fallback.
   const embedded = path.join(absRepo, '.rules', 'sync.mjs');
   if (fs.existsSync(embedded)) {
     const args = [embedded];
     if (check) args.push('--check');
     try {
       const stdout = execFileSync(process.execPath, args, { cwd: absRepo, encoding: 'utf8', env, stdio: ['ignore', 'pipe', 'pipe'] });
-      return { ok: true, mode: 'embedded-sync', ...(migration ? { migration } : {}), result: JSON.parse(stdout) };
+      return {
+        ok: true,
+        mode: 'embedded-sync',
+        ...(migration ? { migration } : {}),
+        ...(spiStatus ? { status: spiStatus } : {}),
+        ...(spiEffectiveRules ? { effectiveRules: spiEffectiveRules } : {}),
+        result: JSON.parse(stdout),
+      };
     } catch (err) {
       const raw = err.stdout ? String(err.stdout).trim() : '';
       const rawStderr = err.stderr ? String(err.stderr).trim() : '';
@@ -139,7 +209,9 @@ export function syncRules({ repoDir, check = false, fetch = false, migrate = fal
   return {
     ok: false,
     ...(migration ? { migration } : {}),
-    error: `Neither .rules/sync.mjs nor rulebook CLI was found for ${absRepo}.`,
+    ...(spiStatus ? { status: spiStatus } : {}),
+    ...(spiEffectiveRules ? { effectiveRules: spiEffectiveRules } : {}),
+    error: `No rulebook-engine@0.1 SPI provider, .rules/sync.mjs, or rulebook CLI on PATH/npx was found for ${absRepo}.`,
   };
 }
 
@@ -150,10 +222,31 @@ export function syncDeps({
   registry = 'https://npm.pkg.github.com',
   dryRun = false,
   env = process.env,
+  secretProvider = null,
 }) {
   const absRepo = path.resolve(repoDir);
   const scopePrefix = scope.endsWith('/') ? scope : `${scope}/`;
-  const token = env.NODE_AUTH_TOKEN || env.GITHUB_TOKEN || '';
+  let token = env.NODE_AUTH_TOKEN || env.GITHUB_TOKEN || '';
+  if (!token) {
+    const secretPort = new SecretProviderPort({ env, workspaceRoot: absRepo, provider: secretProvider });
+    if (secretPort.hasProvider()) {
+      const health = secretPort.health({ namespace: 'plugin-deploy' });
+      if (health.ok && health.result?.ok) {
+        const resolved = secretPort.resolveEnv({
+          names: ['PACKAGES_READ_TOKEN', 'NODE_AUTH_TOKEN', 'GITHUB_TOKEN'],
+          namespace: 'plugin-deploy',
+          repoRoot: absRepo,
+        });
+        if (resolved.ok && resolved.result?.env) {
+          token =
+            resolved.result.env.PACKAGES_READ_TOKEN ||
+            resolved.result.env.NODE_AUTH_TOKEN ||
+            resolved.result.env.GITHUB_TOKEN ||
+            '';
+        }
+      }
+    }
+  }
   const host = registry.replace(/^https?:\/\//, '').replace(/\/+$/, '');
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'plugin-forge-deps-'));
   const npmrcPath = path.join(tmpDir, '.npmrc');
@@ -219,5 +312,33 @@ export function syncDeps({
     updated: changes.length > 0,
     changes,
     errors,
+  };
+}
+
+export function vendorPlugin({ repoDir, checkOnly = false } = {}) {
+  const absRepo = path.resolve(repoDir);
+  const vendorPath = path.join(absRepo, 'vendor.json');
+  if (!fs.existsSync(vendorPath)) {
+    return { ok: false, vendoredCount: 0, updatedFiles: [], error: 'Missing vendor.json' };
+  }
+  let vendorCfg;
+  try {
+    vendorCfg = JSON.parse(fs.readFileSync(vendorPath, 'utf8'));
+  } catch (err) {
+    return { ok: false, vendoredCount: 0, updatedFiles: [], error: `Invalid vendor.json: ${err.message}` };
+  }
+  const outputs = Array.isArray(vendorCfg.output) ? vendorCfg.output : [];
+  const present = [];
+  const missing = [];
+  for (const rel of outputs) {
+    if (fs.existsSync(path.join(absRepo, rel))) present.push(rel);
+    else missing.push(rel);
+  }
+  return {
+    ok: vendorCfg.enabled !== false && missing.length === 0,
+    checkOnly: Boolean(checkOnly),
+    vendoredCount: present.length,
+    updatedFiles: [],
+    ...(missing.length > 0 ? { missingOutputs: missing } : {}),
   };
 }

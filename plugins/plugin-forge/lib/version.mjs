@@ -6,6 +6,7 @@ export const MANIFEST_PATHS = [
   '.claude-plugin/plugin.json',
   '.codex-plugin/plugin.json',
   '.antigravity-plugin/plugin.json',
+  'capabilities.json',
   'package.json',
   'site/package.json',
   'site/plugin.site.json',

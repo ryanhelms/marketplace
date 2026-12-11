@@ -7,6 +7,13 @@ import { syncDeps, syncRules } from '../lib/sync.mjs';
 import { configureRepoDeploy, setupRepoGithub, validateRepoDeploy } from '../lib/deploy.mjs';
 import { checkDocs, initDocs } from '../lib/docs.mjs';
 import { serveMcp } from '../lib/mcp.mjs';
+import {
+  getPluginLifecycleProviderStatus,
+  registerPluginLifecycleProvider,
+  RulebookEnginePort,
+  SecretProviderPort,
+  unregisterPluginLifecycleProvider,
+} from '../lib/spi-port.mjs';
 
 function parseArgs(argv) {
   const positionals = [];
@@ -57,6 +64,7 @@ function usage() {
       '  plugin-forge init-docs [--repo <dir>] [--name <slug>] [--domain <host>] [--overwrite] [--dry-run]',
       '  plugin-forge check-docs [--repo <dir>] [--docs-root <path>]',
       '  plugin-forge deploy-plan [--repo <dir>] [--check-secrets]',
+      '  plugin-forge spi <register|unregister|status|explain> [--repo <dir>]',
       '',
     ].join('\n'),
   );
@@ -204,6 +212,26 @@ if (!cmd || cmd === 'help' || cmd === '--help') {
       checkSecrets: Boolean(flags['check-secrets']),
     }),
   );
+} else if (cmd === 'spi') {
+  const sub = positionals[0] || 'status';
+  if (sub === 'register') {
+    out(registerPluginLifecycleProvider({ env: process.env }));
+  } else if (sub === 'unregister') {
+    out(unregisterPluginLifecycleProvider({ env: process.env }));
+  } else if (sub === 'status') {
+    out(getPluginLifecycleProviderStatus({ env: process.env }));
+  } else if (sub === 'explain') {
+    const repoDir = flags.repo || positionals[1] || process.cwd();
+    out({
+      ok: true,
+      provider: getPluginLifecycleProviderStatus({ env: process.env }),
+      rulebookEngine: new RulebookEnginePort({ env: process.env, workspaceRoot: repoDir }).explainResolution(),
+      secretProvider: new SecretProviderPort({ env: process.env, workspaceRoot: repoDir }).explainResolution(),
+    });
+  } else {
+    console.error(`Unknown spi subcommand: ${sub} (expected register|unregister|status|explain)`);
+    process.exit(1);
+  }
 } else {
   console.error(`Unknown command: ${cmd}`);
   usage();

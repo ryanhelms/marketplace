@@ -6,6 +6,7 @@ import path from 'node:path';
 import { readVersionState } from './version.mjs';
 import { DEFAULT_MARKETPLACE, DEFAULT_RULEBOOK_HUB } from './scaffold.mjs';
 import { resolveSiteDir, validateRepoDeploy } from './deploy.mjs';
+import { RulebookEnginePort, SecretProviderPort } from './spi-port.mjs';
 
 function readJsonSafe(filePath) {
   if (!fs.existsSync(filePath)) return null;
@@ -16,7 +17,14 @@ function readJsonSafe(filePath) {
   }
 }
 
-export function auditPlugin({ repoDir, runValidate = false, checkSecrets = false }) {
+export function auditPlugin({
+  repoDir,
+  runValidate = false,
+  checkSecrets = false,
+  env = process.env,
+  rulebookProvider = null,
+  secretProvider = null,
+}) {
   const absRepo = path.resolve(repoDir);
   const errors = [];
   const warnings = [];
@@ -67,7 +75,22 @@ export function auditPlugin({ repoDir, runValidate = false, checkSecrets = false
     }
   }
 
-  // Rulebook checks (Rulebook v3 hubs[] with legacy v1/v2 detection)
+  // Rulebook checks (consult rulebook-engine@0.1 SPI if present + local .rules/config.json / .rules/sync.mjs)
+  const rbPort = new RulebookEnginePort({ env, workspaceRoot: absRepo, provider: rulebookProvider });
+  if (rbPort.hasProvider()) {
+    const rbStatus = rbPort.status({ repoRoot: absRepo });
+    if (rbStatus.ok && rbStatus.result) {
+      checks.push({
+        check: 'rulebook-engine-spi',
+        ok: Boolean(rbStatus.result.initialized && rbStatus.result.inSync),
+        provider: rbStatus.provider,
+        transport: rbStatus.transport,
+        initialized: rbStatus.result.initialized,
+        inSync: rbStatus.result.inSync,
+        ruleCount: rbStatus.result.ruleCount,
+      });
+    }
+  }
   const rulesConfig = readJsonSafe(path.join(absRepo, '.rules', 'config.json'));
   if (!rulesConfig) {
     warnings.push(`Rulebook is not initialized (.rules/config.json missing). Subscribe to ${DEFAULT_RULEBOOK_HUB}.`);
@@ -171,6 +194,34 @@ export function auditPlugin({ repoDir, runValidate = false, checkSecrets = false
     }
   }
 
+  // Consult secret-provider@0.1 SPI for secret readiness before falling back to local vault defaults.
+  const secretPort = new SecretProviderPort({ env, workspaceRoot: absRepo, provider: secretProvider });
+  let secretProviderInfo = { available: false, fallback: 'local-vault-defaults' };
+  if (secretPort.hasProvider()) {
+    const healthRes = secretPort.health({ namespace: 'plugin-deploy' });
+    const healthy = Boolean(healthRes.ok && healthRes.result?.ok);
+    secretProviderInfo = {
+      available: true,
+      provider: healthRes.provider || secretPort.resolvedProviderId(),
+      transport: healthRes.transport,
+      ok: healthy,
+      status: healthRes.result?.status || (healthRes.ok ? 'healthy' : 'unreachable'),
+      backend: healthRes.result?.backend || null,
+    };
+    checks.push({
+      check: 'secret-provider-spi',
+      ok: healthy,
+      provider: secretProviderInfo.provider,
+      backend: secretProviderInfo.backend,
+      status: secretProviderInfo.status,
+    });
+    if (!healthy && checkSecrets) {
+      errors.push(
+        `Secret provider "${secretProviderInfo.provider}" is ${secretProviderInfo.status} (fail-closed): ${healthRes.error?.message || healthRes.result?.detail || 'unavailable'}`,
+      );
+    }
+  }
+
   return {
     ok: errors.length === 0,
     needsUserAction: errors.length > 0,
@@ -184,6 +235,7 @@ export function auditPlugin({ repoDir, runValidate = false, checkSecrets = false
     checks,
     deployValidation,
     claudeValidate,
+    secretProvider: secretProviderInfo,
     requiredSecrets: [
       { name: 'APP_PRIVATE_KEY', scope: 'actions', purpose: 'Vendors plugin PRs into ryanhelms/marketplace via marketplace-vendoring GitHub App' },
       ...(hasSite
@@ -202,9 +254,9 @@ export function auditPlugin({ repoDir, runValidate = false, checkSecrets = false
   };
 }
 
-export function deployPlan({ repoDir, checkSecrets = false }) {
+export function deployPlan({ repoDir, checkSecrets = false, env = process.env, rulebookProvider = null, secretProvider = null }) {
   const absRepo = path.resolve(repoDir);
-  const audit = auditPlugin({ repoDir: absRepo, runValidate: false, checkSecrets });
+  const audit = auditPlugin({ repoDir: absRepo, runValidate: false, checkSecrets, env, rulebookProvider, secretProvider });
   let branch = null;
   let dirty = false;
   try {
