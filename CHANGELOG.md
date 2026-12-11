@@ -7,6 +7,13 @@ All notable changes to this project are documented here. Versions follow
 
 ## [Unreleased]
 
+## [1.40.0] - 2026-12-11
+
+### Added
+
+- deploy rulebook 0.6.0 (#84) (ef82002)
+  Vendors rulebook 0.6.0 (was 0.5.0) from ryanhelms/rulebook@24b1ead, built, tested and strict-validated by ryanhelms/rulebook CI (https://github.com/ryanhelms/rulebook/actions/runs/48796679081).
+
 ## [1.39.0] - 2026-12-11
 
 ### Added
