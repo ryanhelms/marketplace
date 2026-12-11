@@ -7,6 +7,13 @@ All notable changes to this project are documented here. Versions follow
 
 ## [Unreleased]
 
+## [1.42.0] - 2026-12-11
+
+### Added
+
+- deploy harness-coordinator 0.2.0 (#87) (98cb96b)
+  Vendors harness-coordinator 0.2.0 (was 0.1.0) from ryanhelms/harness-coordinator@5afc314, built, tested and strict-validated by ryanhelms/harness-coordinator CI (https://github.com/ryanhelms/harness-coordinator/actions/runs/48799018675).
+
 ## [1.41.0] - 2026-12-11
 
 ### Added
