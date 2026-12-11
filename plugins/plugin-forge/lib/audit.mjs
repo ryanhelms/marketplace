@@ -67,12 +67,23 @@ export function auditPlugin({ repoDir, runValidate = false, checkSecrets = false
     }
   }
 
-  // Rulebook checks
+  // Rulebook checks (Rulebook v3 hubs[] with legacy v1/v2 detection)
   const rulesConfig = readJsonSafe(path.join(absRepo, '.rules', 'config.json'));
   if (!rulesConfig) {
     warnings.push(`Rulebook is not initialized (.rules/config.json missing). Subscribe to ${DEFAULT_RULEBOOK_HUB}.`);
   } else {
-    if (!rulesConfig.hub?.enabled || rulesConfig.hub?.name !== DEFAULT_RULEBOOK_HUB) {
+    const isLegacyConfig =
+      (rulesConfig.version ?? 1) < 3 || Object.prototype.hasOwnProperty.call(rulesConfig, 'hub');
+    const configuredHubs = Array.isArray(rulesConfig.hubs)
+      ? rulesConfig.hubs.filter((h) => h && h.enabled !== false && h.name).map((h) => h.name)
+      : (rulesConfig.hub?.enabled !== false && rulesConfig.hub?.name ? [rulesConfig.hub.name] : []);
+
+    if (isLegacyConfig) {
+      warnings.push(
+        '.rules/config.json uses legacy Rulebook v1/v2 format — run `rulebook config migrate --repo . --apply && rulebook init --repo . --embed-sync` (or `forge_sync_rules(migrate: true, fetch: true)`) to upgrade to v3 (hubs[]).',
+      );
+    }
+    if (!configuredHubs.includes(DEFAULT_RULEBOOK_HUB)) {
       warnings.push(`.rules/config.json is not subscribed to ${DEFAULT_RULEBOOK_HUB}`);
     }
     const embeddedSync = path.join(absRepo, '.rules', 'sync.mjs');
@@ -83,7 +94,12 @@ export function auditPlugin({ repoDir, runValidate = false, checkSecrets = false
           encoding: 'utf8',
           stdio: ['ignore', 'pipe', 'pipe'],
         });
-        checks.push({ check: 'rulebook-sync', ok: true, hub: rulesConfig.hub?.name ?? null });
+        checks.push({
+          check: 'rulebook-sync',
+          ok: true,
+          hub: configuredHubs[0] ?? null,
+          hubs: configuredHubs,
+        });
       } catch {
         errors.push('Rulebook projections are out of sync (run: node .rules/sync.mjs)');
       }

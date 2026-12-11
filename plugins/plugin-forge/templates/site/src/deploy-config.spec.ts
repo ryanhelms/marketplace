@@ -87,4 +87,61 @@ describe('Local deployment configuration and validation', () => {
       fs.rmSync(tmp, { recursive: true, force: true });
     }
   });
+
+  it('recognizes Rulebook v3 multi-hub hubs[] config without warnings and warns on legacy v2 config', () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'site-rulebook-v3-'));
+    try {
+      for (const f of ['deploy.config.json', 'wrangler.jsonc', 'plugin.site.json', 'package.json', '.npmrc', 'index.html']) {
+        fs.copyFileSync(path.join(process.cwd(), f), path.join(tmp, f));
+      }
+      configureDeploy({
+        siteDir: tmp,
+        repoRoot: tmp,
+        pluginName: 'v3-hub-demo',
+        repository: 'https://github.com/ryanhelms/v3-hub-demo',
+        customDomain: 'v3-hub-demo.helms.ai',
+      });
+      fs.mkdirSync(path.join(tmp, '.rules'), { recursive: true });
+      fs.writeFileSync(
+        path.join(tmp, '.rules', 'config.json'),
+        JSON.stringify(
+          {
+            version: 3,
+            initialized: true,
+            scope: 'project',
+            harnesses: ['claude', 'codex', 'antigravity'],
+            hubs: [
+              { enabled: true, name: 'org-base-hub', packs: ['base'], include: [], exclude: [] },
+              { enabled: true, name: 'plugin-site-rulebook-hub', packs: ['plugin-full'], include: [], exclude: [] },
+            ],
+          },
+          null,
+          2,
+        ),
+      );
+
+      const v3 = validateDeployConfig({ siteDir: tmp, allowTemplate: false, skipRulebook: false });
+      expect(v3.ok).toBe(true);
+      expect(v3.warnings.filter((w) => /Rulebook/i.test(w))).toEqual([]);
+
+      fs.writeFileSync(
+        path.join(tmp, '.rules', 'config.json'),
+        JSON.stringify(
+          {
+            version: 2,
+            initialized: true,
+            scope: 'project',
+            hub: { enabled: true, name: 'plugin-site-rulebook-hub', packs: ['plugin-full'] },
+          },
+          null,
+          2,
+        ),
+      );
+      const v2 = validateDeployConfig({ siteDir: tmp, allowTemplate: false, skipRulebook: false });
+      expect(v2.ok).toBe(true);
+      expect(v2.warnings.some((w) => /legacy v1\/v2/i.test(w))).toBe(true);
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
 });
