@@ -1,6 +1,6 @@
 ---
 name: northstar-swarm
-description: Run the 4-round tri-agent (Antigravity + Claude Code + Codex) continuously evolving roadmap and brainstorming swarm against a repository's Trajectory, codebase reality, and GitHub surfaces in full-auto hybrid mode.
+description: Run the 4-round tri-agent (Antigravity + Claude Code + Codex) continuously evolving roadmap and brainstorming swarm against a repository's Trajectory, codebase reality, and GitHub surfaces in full-auto hybrid mode via Harness SPI.
 ---
 
 # Tri-Agent Continuously Evolving Roadmap Swarm (`northstar-swarm`)
@@ -10,7 +10,7 @@ Orchestrate **Antigravity (Gemini)**, **Claude (Claude Code)**, and **Codex** to
 ## Default Configuration
 
 - **`AUTONOMY_MODE`**: `full-auto` (pushes `.wiki.git`, ensures standard labels, syncs Milestones, idempotent Issues for `north-star`/`critical`/`very-important`, posts `moonshot`/`maybe-later`/debate Discussions, and syncs Projects v2 when configured). Override with `wiki-auto` or `review` when requested.
-- **`PEER_MODE`**: `hybrid` — automatically prefers live Claude Code / Codex sessions connected on `agent-bus` (strictly transport-only room messages) and seamlessly falls back to verified headless read-only CLI sessions (`claude -p --session-id` / `--resume` and `codex exec -s read-only` / `resume --last`) so Round 2 cross-critique preserves session context.
+- **`PEER_MODE`**: `hybrid` — discovers installed harnesses via `harness-discovery@1` SPI (`detect`), connects to live peers/rooms via `agent-messaging@1` SPI (`peers`, `rooms`, `send`), and executes headless read-only turns via `agent-invocation@0.1` SPI (`list-targets`, `invoke-turn`, `fanout`, `list-sessions`) with clean fallback to read-only CLI sessions (`claude -p` / `codex exec`) only when zero SPI invocation providers are registered.
 
 ## 4-Round Execution Protocol
 
@@ -20,13 +20,14 @@ Orchestrate **Antigravity (Gemini)**, **Claude (Claude Code)**, and **Codex** to
    - `git log` commits since `last_analyzed_sha`, merged/open PRs, and Releases.
    - GitHub Issues & Discussions with automatic two-way human-pin reconciliation (`tier:*` / `horizon:*` / `status:*` label edits and `🚀`/`👎` Discussion reactions become `human_pin: true`).
    - Milestones and GitHub Projects v2 list.
-2. If `PEER_MODE != cli-only` and `agent-bus` MCP tools are available, check `identity_list` for active Claude Code and Codex peers in this repository.
+2. Call `northstar_status` (which resolves `harness-discovery@1`, `agent-messaging@1`, and `agent-invocation@0.1` via Harness SPI with clean fallbacks). When `PEER_MODE != cli-only` and `environment.messaging.connected` is true, query active peers and rooms via `agent-messaging@1` (`peers`, `rooms`) instead of hardcoding any bus CLI or MCP tool name.
 
 ### Round 1 — Independent Parallel Generation (Zero Groupthink)
 Call `northstar_swarm_statement` to generate the tailored Round 1 prompts, then run all three perspectives in parallel with the identical Reality Dossier:
 
 1. **Claude (`claude-strategist`) — Trajectory Architect & Product Visionary:**
-   - Live `agent-bus` peer OR headless read-only CLI:
+   - **Primary (SPI):** Deliver via `agent-messaging@1` (`send`) to a live Claude peer if connected, OR invoke via `agent-invocation@0.1` (`invoke-turn` / `fanout` with `target: "claude"`, `readOnly: true`).
+   - **Zero-Provider Fallback (when no `agent-invocation@0.1` provider is installed):**
      ```bash
      claude -p --session-id "$SESSION_UUID" \
        --allowedTools "Read,Grep,Glob,Bash(git log *),Bash(git status *)" \
@@ -34,7 +35,8 @@ Call `northstar_swarm_statement` to generate the tailored Round 1 prompts, then 
      ```
    - Focus: North Star progress, emergent capabilities unlocked by recent PRs, `revisit_trigger` checks on `maybe-later` / `moonshot` steps, and Trajectory Drift detection.
 2. **Codex (`codex-auditor`) — Engineering Reality & Dependency Critic:**
-   - Live `agent-bus` peer OR headless read-only CLI (`--ignore-user-config` prevents user hooks from stalling unattended swarms):
+   - **Primary (SPI):** Deliver via `agent-messaging@1` (`send`) to a live Codex peer if connected, OR invoke via `agent-invocation@0.1` (`invoke-turn` / `fanout` with `target: "codex"`, `readOnly: true`).
+   - **Zero-Provider Fallback (when no `agent-invocation@0.1` provider is installed):**
      ```bash
      codex exec --ignore-user-config -s read-only -c model_reasoning_effort='"medium"' -o /tmp/northstar-codex-r1.md "$CODEX_R1_PROMPT"
      ```
@@ -43,16 +45,16 @@ Call `northstar_swarm_statement` to generate the tailored Round 1 prompts, then 
    - Focus: Divergent `moonshot` and `maybe-later` bets (each with an explicit `revisit_trigger`), synergy links across steps, GitHub/ecosystem opportunities, and 1–2 respectful "Challenge the Trajectory" questions.
 
 ### Round 2 — Adversarial Cross-Critique Debate
-Share a compact digest of Round 1 outputs across all three agents by resuming the exact same sessions (or continuing in the `agent-bus` room):
-- Claude: `claude -p --resume "$SESSION_UUID" --allowedTools "Read,Grep,Glob" --output-format json "$ROUND2_PROMPT"`
-- Codex: `codex exec resume --ignore-user-config -c model_reasoning_effort='"low"' <SESSION_ID> -o /tmp/northstar-codex-r2.md "$ROUND2_PROMPT"`
+Share a compact digest of Round 1 outputs across all three agents by resuming the exact same sessions:
+- **Primary (SPI):** Resume via `agent-invocation@0.1` (`invoke-turn` passing `sessionId`, discovered via `list-sessions` if needed) OR continue in the `agent-messaging@1` room (`send` / `rooms`).
+- **Zero-Provider Fallback:** `claude -p --resume "$SESSION_UUID" --allowedTools "Read,Grep,Glob" --output-format json "$ROUND2_PROMPT"` and `codex exec resume --ignore-user-config -c model_reasoning_effort='"low"' <SESSION_ID> -o /tmp/northstar-codex-r2.md "$ROUND2_PROMPT"`.
 - Antigravity: reviews Claude + Codex proposals and maps synergies.
 
 Each agent votes `ENDORSE | REFINE | DEFER_MAYBE_LATER | REJECT_NON_GOAL | ESCALATE_TO_HUMAN` with concise reasoning and dependency fixes. Never flatten genuine 2-vs-1 disagreements — mark them `split-needs-human`.
 
 ### Round 3 — Deterministic Merge, Validation & Rendering
 1. Call `northstar_merge` to merge accepted proposals and consensus verdicts into `Roadmap-Registry.md` while preserving every `human_pin: true` field.
-2. Call `northstar_validate` to assert zero schema errors, zero dependency cycles, and zero secret/personal-path leaks.
+2. Call `northstar_validate` to assert zero schema errors, zero dependency cycles, and zero secret/personal-path leaks (routes through the `dlp-sanitizer@0.1` SPI pipeline fail-closed when configured, falling back cleanly to built-in regex hygiene).
 3. Call `northstar_render` to inspect generated Mermaid DAGs, Quadrant Matrix, North Star Scorecard, and `Roadmap-Ideas.md`.
 
 ### Round 4 — Safe Multi-Surface GitHub Sync

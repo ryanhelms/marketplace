@@ -6,7 +6,13 @@
 import { createEnvelope, extractRoadmapIdFromBody, IdempotencyLedger } from './eip-orchestration.mts';
 import type { DomainEventBus } from './event-bus.mts';
 import { DeadLetterChannel } from './pipeline.mts';
-import type { AutonomyMode, NorthstarEnvelope } from './types.mts';
+import type {
+  AutonomyMode,
+  MessagingWebhookVerifierStrategy,
+  MessagingWebhookVerifyInput,
+  MessagingWebhookVerifyResult,
+  NorthstarEnvelope,
+} from './types.mts';
 
 export type GitHubWebhookEventName =
   | 'gollum'
@@ -136,11 +142,10 @@ export async function signGitHubSignature256(rawBody: string, secret: string): P
 }
 
 /**
- * Browser / Cloudflare Worker / Node 24 native verifier for agent-bus WebhookExtension
- * deliveries (X-Agent-Bus-Signature-256 = sha256=HMAC(key, "<timestamp>.<body>")) with
- * replay-skew protection matching agent-bus/internal/extensions/webhook.go.
+ * Browser / Cloudflare Worker / Node 24 native verifier for messaging webhook deliveries
+ * (`sha256=HMAC(key, "<timestamp>.<body>")`) with replay-skew protection.
  */
-export async function verifyAgentBusWebhookSignature(
+export async function verifyMessagingWebhookSignature(
   rawBody: string,
   timestampHeader: string | null | undefined,
   signatureHeader: string | null | undefined,
@@ -157,12 +162,12 @@ export async function verifyAgentBusWebhookSignature(
   const nowSec = options.nowEpochSeconds ?? Math.floor(Date.now() / 1000);
   if (Math.abs(nowSec - tsSec) > maxSkew) return false;
 
-  const expected = await signAgentBusWebhookSignature(rawBody, tsStr, secret);
+  const expected = await signMessagingWebhookSignature(rawBody, tsStr, secret);
   return timingSafeEqualString(expected, signatureHeader.trim().toLowerCase());
 }
 
-/** Helper to sign agent-bus WebhookExtension payloads for testing or bridge verification. */
-export async function signAgentBusWebhookSignature(
+/** Helper to sign messaging webhook payloads for testing or bridge verification. */
+export async function signMessagingWebhookSignature(
   rawBody: string,
   timestampSeconds: string,
   secret: string,
@@ -177,6 +182,57 @@ export async function signAgentBusWebhookSignature(
   );
   const sig = await crypto.subtle.sign('HMAC', key, enc.encode(`${timestampSeconds}.${rawBody}`));
   return `sha256=${toHex(sig)}`;
+}
+
+/** GoF Strategy: Web Crypto HMAC-SHA256 fallback verifier when no agent-messaging@1 SPI provider is present. */
+export class WebCryptoMessagingWebhookVerifier implements MessagingWebhookVerifierStrategy {
+  readonly name = 'builtin-webcrypto-hmac';
+
+  async verify(input: MessagingWebhookVerifyInput): Promise<MessagingWebhookVerifyResult> {
+    if (!input.secret) {
+      return {
+        valid: false,
+        reason: 'Missing webhook signing secret',
+        provider: this.name,
+      };
+    }
+    const valid = await verifyMessagingWebhookSignature(
+      input.rawBody,
+      input.timestampHeader,
+      input.signatureHeader,
+      input.secret,
+      {
+        maxSkewSeconds: input.maxSkewSeconds,
+        nowEpochSeconds: input.nowEpochSeconds,
+      },
+    );
+    return {
+      valid,
+      reason: valid ? null : 'Invalid HMAC signature or expired timestamp',
+      provider: this.name,
+      verifiedAt: valid ? new Date().toISOString() : null,
+    };
+  }
+}
+
+/** Backward-compatible alias for verifyMessagingWebhookSignature. */
+export async function verifyAgentBusWebhookSignature(
+  rawBody: string,
+  timestampHeader: string | null | undefined,
+  signatureHeader: string | null | undefined,
+  secret: string,
+  options: { readonly maxSkewSeconds?: number | undefined; readonly nowEpochSeconds?: number | undefined } = {},
+): Promise<boolean> {
+  return verifyMessagingWebhookSignature(rawBody, timestampHeader, signatureHeader, secret, options);
+}
+
+/** Backward-compatible alias for signMessagingWebhookSignature. */
+export async function signAgentBusWebhookSignature(
+  rawBody: string,
+  timestampSeconds: string,
+  secret: string,
+): Promise<string> {
+  return signMessagingWebhookSignature(rawBody, timestampSeconds, secret);
 }
 
 function asRecord(val: unknown): Record<string, unknown> {

@@ -1,6 +1,6 @@
-// Native agent-bus SubprocessExtension worker (SubprocessProtocolVersion = 1).
-// Attaches Northstar to agent-bus's ExtensionHost WITHOUT modifying agent-bus core,
-// preserving agent-bus's strict transport-only boundary while supporting crash-safe
+// Native Messaging Extension Bridge (`agent-messaging@1` SPI-first with SubprocessProtocolVersion = 1 fallback).
+// Attaches Northstar to messaging backbones via `agent-messaging@1` SPI (`send`, `rooms`, `peers`)
+// and preserves backward-compatible JSON-RPC 2.0 v1 SubprocessExtension framing with crash-safe
 // disk-backed inbound spooling (ackInbound deletes, nackInbound requeues).
 
 import fs from 'node:fs';
@@ -8,10 +8,11 @@ import path from 'node:path';
 import type { Readable, Writable } from 'node:stream';
 import { CORE_VERSION } from '../core/types.mts';
 import type { WebhookRoutingDecision } from '../core/webhook-router.mts';
+import { SpiAgentMessagingAdapter, type AgentMessagingPort } from './spi-port.mts';
 
 export const AGENT_BUS_SUBPROCESS_PROTOCOL_VERSION = 1 as const;
 
-export interface AgentBusBackboneEvent {
+export interface MessagingBackboneEvent {
   readonly seq?: number;
   readonly cursor?: string;
   readonly kind: string;
@@ -30,7 +31,9 @@ export interface AgentBusBackboneEvent {
   readonly data?: Record<string, unknown>;
 }
 
-export interface AgentBusInboundItem {
+export type AgentBusBackboneEvent = MessagingBackboneEvent;
+
+export interface MessagingInboundItem {
   readonly id: string;
   readonly kind: string;
   readonly sender_kind: string;
@@ -49,10 +52,70 @@ export interface AgentBusInboundItem {
   };
 }
 
+export type AgentBusInboundItem = MessagingInboundItem;
+
 export interface ExtensionWorkerOptions {
   readonly extensionName?: string | undefined;
   readonly spoolPath?: string | undefined;
-  readonly onBackboneEvent?: ((event: AgentBusBackboneEvent) => Promise<void> | void) | undefined;
+  readonly messagingPort?: AgentMessagingPort | undefined;
+  readonly onBackboneEvent?: ((event: MessagingBackboneEvent) => Promise<void> | void) | undefined;
+}
+
+export interface SpiMessagingDispatchOutcome {
+  readonly ok: boolean;
+  readonly provider: string | null;
+  readonly fallback: boolean;
+  readonly room: string;
+  readonly target: string;
+  readonly messageId: string | null;
+  readonly error?: string | undefined;
+}
+
+/**
+ * EIP Channel Adapter: routes WebhookRoutingDecision dispatches through the active
+ * `agent-messaging@1` SPI provider (`rooms` + `send`), returning clean fallback outcomes
+ * when zero messaging providers are installed.
+ */
+export async function dispatchWebhookDecisionViaSpi(
+  decision: WebhookRoutingDecision,
+  messagingPort: AgentMessagingPort = new SpiAgentMessagingAdapter(),
+): Promise<readonly SpiMessagingDispatchOutcome[]> {
+  if (!decision.accepted) return [];
+  const status = await messagingPort.status();
+  const knownRooms = status.available ? await messagingPort.rooms() : { rooms: [] };
+  const roomIds = new Set(knownRooms.rooms.map((r) => r.id));
+  const outcomes: SpiMessagingDispatchOutcome[] = [];
+
+  for (const dispatch of decision.dispatches) {
+    if (dispatch.target !== 'agent-bus-room' && dispatch.target !== 'tri-agent-swarm') continue;
+    const room = dispatch.agentBusRoom ?? `roadmap-${dispatch.repo.split('/').pop() ?? 'repo'}`;
+    const body = [
+      `[Northstar] ${decision.ruleMatched} on ${dispatch.repo}`,
+      `Target: ${dispatch.target} (priority=${dispatch.priority}, autonomy=${dispatch.autonomyMode})`,
+      `Reason: ${dispatch.reason}`,
+      dispatch.focusPrompt ? `Focus: ${dispatch.focusPrompt}` : null,
+      roomIds.has(room) ? `RoomStatus: active` : null,
+    ]
+      .filter((line): line is string => line !== null)
+      .join('\n');
+
+    const sent = await messagingPort.send({
+      to: `room:${room}`,
+      room,
+      body,
+      correlationId: decision.envelope.correlationId,
+    });
+    outcomes.push({
+      ok: sent.ok && sent.delivered,
+      provider: sent.provider,
+      fallback: sent.fallback,
+      room,
+      target: dispatch.target,
+      messageId: sent.messageId,
+      error: sent.error,
+    });
+  }
+  return outcomes;
 }
 
 /**
@@ -69,6 +132,7 @@ export class AgentBusSubprocessWorker {
   #ackedCount = 0;
   #nackedCount = 0;
   readonly #spoolPath: string | undefined;
+  readonly #messagingPort: AgentMessagingPort | undefined;
   readonly #inboundQueue: AgentBusInboundItem[] = [];
   readonly #inFlight = new Map<string, AgentBusInboundItem>();
   readonly #onBackboneEvent: ((event: AgentBusBackboneEvent) => Promise<void> | void) | undefined;
@@ -76,8 +140,25 @@ export class AgentBusSubprocessWorker {
   constructor(options: ExtensionWorkerOptions = {}) {
     this.#extensionName = options.extensionName ?? 'northstar-bridge';
     this.#spoolPath = options.spoolPath;
+    this.#messagingPort = options.messagingPort;
     this.#onBackboneEvent = options.onBackboneEvent;
     this.#loadSpool();
+  }
+
+  /** Dispatch accepted webhook actions directly through `agent-messaging@1` SPI with spool fallback. */
+  async dispatchViaSpiOrSpool(decision: WebhookRoutingDecision): Promise<{
+    readonly spiDispatched: readonly SpiMessagingDispatchOutcome[];
+    readonly spooled: readonly MessagingInboundItem[];
+  }> {
+    if (this.#messagingPort) {
+      const spiDispatched = await dispatchWebhookDecisionViaSpi(decision, this.#messagingPort);
+      if (spiDispatched.length > 0 && spiDispatched.every((item) => item.ok)) {
+        return { spiDispatched, spooled: [] };
+      }
+      const spooled = this.enqueueWebhookDecision(decision);
+      return { spiDispatched, spooled };
+    }
+    return { spiDispatched: [], spooled: this.enqueueWebhookDecision(decision) };
   }
 
   #loadSpool(): void {
@@ -289,3 +370,5 @@ export async function serveAgentBusExtension(
   }
   return worker;
 }
+
+export { AgentBusSubprocessWorker as MessagingSubprocessBridge, serveAgentBusExtension as serveMessagingExtension };

@@ -12,7 +12,7 @@ Use this procedure to onboard any repository into Northstar with **zero-click da
 1. **Inspect Readiness:** Call `northstar_status` (or `node scripts/northstar.mts status`) in the repository workspace. Verify:
    - `gh` is authenticated and resolves `owner/name` with an existing default branch.
    - `storage.wikiState` (`ready`, `uninitialized`, `disabled`, or `error`) and `hasDiscussionsEnabled`.
-   - `claude`, `codex`, and optional `agent-bus` CLI availability.
+   - Discovered harnesses, `agent-messaging@1` transport, and `agent-invocation@0.1` availability via Harness SPI (with CLI fallback).
 2. **Gather Initial Trajectory (if none exists on `northstar-roadmap` or legacy Wiki):**
    - Read `README.md`, `AGENTS.md`, and `docs/` to propose a sharp **Ultimate Vision**, 2–4 observable **North Star Objectives** (`NS-1..NS-N`), and explicit **Non-Goals**.
    - Confirm or accept user-supplied North Stars before seeding `Trajectory.md`.

@@ -22,6 +22,7 @@ import {
 import { NorthstarRuntimeFacade } from '../lib/runtime/github-adapter.mts';
 import { serveAgentBusExtension } from '../lib/runtime/agent-bus-extension.mts';
 import { serveMcp } from '../lib/runtime/mcp-server.mts';
+import { registerNorthstarContextProvider, serveSpiProvider } from '../lib/runtime/spi-provider.mts';
 
 function parseFlags(argv: readonly string[]): { readonly positionals: string[]; readonly flags: Record<string, string | boolean> } {
   const positionals: string[] = [];
@@ -73,6 +74,8 @@ function printHelp(): void {
 Usage:
   northstar mcp
   northstar extension
+  northstar spi-provider
+  northstar spi-register
   northstar status [--repo <owner/name>] [--repo-path <dir>] [--wiki auto|off]
   northstar init [--repo <owner/name>] [--repo-path <dir>] [--vision <text>] [--trajectory <Trajectory.md>] [--wiki auto|off] [--enable-wiki] [--open-wiki] [--dry-run] [--no-push]
   northstar reconcile [--repo <owner/name>] [--repo-path <dir>] [--wiki auto|off] [--dry-run] [--no-push]
@@ -106,6 +109,17 @@ async function main(): Promise<void> {
     return;
   }
 
+  if (cmd === 'spi-provider') {
+    await serveSpiProvider(process.stdin, process.stdout);
+    return;
+  }
+
+  if (cmd === 'spi-register') {
+    const res = registerNorthstarContextProvider();
+    console.log(JSON.stringify(res, null, 2));
+    return;
+  }
+
   const runtime = new NorthstarRuntimeFacade();
 
   const parseWikiMode = (): WikiProjectionMode | null => {
@@ -120,7 +134,7 @@ async function main(): Promise<void> {
     const wikiMode = parseWikiMode();
     if (!wikiMode) return;
     const repoPath = typeof flags['repo-path'] === 'string' ? path.resolve(flags['repo-path']) : process.cwd();
-    const result = runtime.status({
+    const result = await runtime.statusAsync({
       repoPath,
       repo: typeof flags.repo === 'string' ? flags.repo : null,
       wikiMode,
@@ -191,7 +205,7 @@ async function main(): Promise<void> {
       process.exitCode = 1;
       return;
     }
-    const result = runtime.core.validate(loadRegistryFile(flags.file));
+    const result = await runtime.validateWithDlp(loadRegistryFile(flags.file));
     console.log(JSON.stringify(result, null, 2));
     if (!result.ok) process.exitCode = 1;
     return;

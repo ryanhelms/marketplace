@@ -7,9 +7,10 @@
 import { execFileSync } from 'node:child_process';
 import os from 'node:os';
 import type { DomainEventBus } from '../core/event-bus.mts';
-import { scanPayloadMap, validateRegistry } from '../core/pipeline.mts';
+import { validateRegistry } from '../core/pipeline.mts';
 import { parseRegistryMarkdown, parseTrajectoryNorthStars } from '../core/registry-codec.mts';
 import { renderTrajectoryTemplate } from '../core/renderers.mts';
+import { SpiDlpSanitizerPipeline } from './spi-port.mts';
 import {
   TRAILER_SOURCE_SHA,
   TRAILER_TRAJECTORY_IMPORT,
@@ -27,6 +28,7 @@ import {
   STORE_MARKER_FILE,
   type NorthStarObjective,
   type PageMap,
+  type PayloadSanitizerPort,
   type ProjectionState,
   type ReconcileConflictEntry,
   type ReconcileDriftEntry,
@@ -51,6 +53,7 @@ export interface StorageServiceDependencies {
   readonly enableWikiFn?: ((repo: string) => { readonly ok: boolean; readonly enabled: boolean; readonly error?: string }) | undefined;
   readonly bus?: DomainEventBus | undefined;
   readonly maxRetries?: number | undefined;
+  readonly dlpSanitizer?: PayloadSanitizerPort | undefined;
 }
 
 export interface EnableWikiResult {
@@ -106,6 +109,7 @@ export class RoadmapStorageService {
   readonly #enableWikiFn: (repo: string) => EnableWikiResult;
   readonly #bus: DomainEventBus | undefined;
   readonly #maxRetries: number;
+  readonly #dlpSanitizer: PayloadSanitizerPort;
 
   constructor(deps: StorageServiceDependencies = {}) {
     this.#branchRemoteUrl = deps.branchRemoteUrlForRepo ?? ((repo) => `https://github.com/${repo}.git`);
@@ -114,6 +118,7 @@ export class RoadmapStorageService {
     this.#enableWikiFn = deps.enableWikiFn ?? defaultEnableWikiViaGh;
     this.#bus = deps.bus;
     this.#maxRetries = deps.maxRetries ?? 3;
+    this.#dlpSanitizer = deps.dlpSanitizer ?? new SpiDlpSanitizerPipeline();
   }
 
   private storesFor(repo: string): { readonly branchStore: GitRefStore; readonly wikiStore: GitRefStore } {
@@ -668,7 +673,7 @@ export class RoadmapStorageService {
       [STANDARD_WIKI_FILES.trajectory]: trajectoryContent,
       [STORE_MARKER_FILE]: serializeStoreMarker(effectiveRepoTarget.repo),
     };
-    const scan = scanPayloadMap(filesToCommit);
+    const scan = this.#dlpSanitizer.scanPayloadMap(filesToCommit);
     if (!scan.ok) {
       const err = `Public hygiene check failed before canonical branch creation (${scan.findings.map((f) => f.rule).join(', ')})`;
       return {
@@ -927,7 +932,7 @@ export class RoadmapStorageService {
         nextPages[STANDARD_WIKI_FILES.trajectory] = snap.pages[STANDARD_WIKI_FILES.trajectory]!;
       }
 
-      const scan = scanPayloadMap(nextPages);
+      const scan = this.#dlpSanitizer.scanPayloadMap(nextPages);
       if (!scan.ok) {
         const err = `Secret or personal-path leak detected; aborting canonical write (${scan.findings.map((f) => f.rule).join(', ')})`;
         return {
@@ -1199,7 +1204,8 @@ export class RoadmapStorageService {
 
       const baselinePages = this.resolveBaselinePages(branchStore, branchSnap.revision, wikiStore, wikiSnap.revision);
       const wikiTraj = wikiSnap.pages[STANDARD_WIKI_FILES.trajectory];
-      const trajectoryValid = wikiTraj === undefined ? true : scanPayloadMap({ [STANDARD_WIKI_FILES.trajectory]: wikiTraj }).ok;
+      const trajectoryValid =
+        wikiTraj === undefined ? true : this.#dlpSanitizer.scanPayloadMap({ [STANDARD_WIKI_FILES.trajectory]: wikiTraj }).ok;
 
       const plan = planReconcile({
         branchPages: branchSnap.pages,
@@ -1309,7 +1315,7 @@ export class RoadmapStorageService {
         };
       }
 
-      const scan = scanPayloadMap(plan.publishFiles);
+      const scan = this.#dlpSanitizer.scanPayloadMap(plan.publishFiles);
       if (!scan.ok) {
         const err = `Public hygiene check failed before Wiki projection (${scan.findings.map((f) => f.rule).join(', ')})`;
         return {

@@ -34,7 +34,7 @@ Copy `plugins/northstar` from `ryanhelms/marketplace` (or this repo's runtime fi
 ## What Northstar Provides
 
 - **Universal GitHub Wiki Standard:** Canonical `_Sidebar.md`, human-owned `Trajectory.md`, deterministic `Roadmap.md` (Mermaid dependency DAG + Quadrant Matrix + North Star Scorecard), `Roadmap-Registry.md` SSOT, `Roadmap-Ideas.md`, and `Roadmap-Log.md`.
-- **Tri-Agent Swarm Protocol (`full-auto` hybrid default):** 4-round Scatter-Gather & Cross-Critique across Antigravity, Claude Code, and Codex via live `agent-bus` rooms or session-resumed read-only CLIs.
+- **Tri-Agent Swarm Protocol (`full-auto` hybrid default):** 4-round Scatter-Gather & Cross-Critique across Antigravity, Claude Code, and Codex via Harness SPI (`harness-discovery@1`, `agent-messaging@1`, `agent-invocation@0.1`, `dlp-sanitizer@0.1`) with clean CLI fallbacks, plus `context-provider@1` SessionStart integration.
 - **Two-Way GitHub Steering:** Syncs Labels, Milestones, idempotent Issues (`<!-- roadmap-id: rm-NNN -->`), Discussions (`🚀`/`👎` reactions), and Projects v2 while protecting `human_pin: true`.
 - **Event-Driven EIP Webhook Router & `agent-bus` Extension Bridge:** Browser/Cloudflare-Worker-native Web Crypto HMAC-SHA256 webhook router + native `agent-bus` `SubprocessExtension` (`node scripts/northstar.mts extension`) without modifying `agent-bus` core.
 - **Browser-Native Strict TypeScript + Atomic Design:** Zero runtime dependencies; shared isomorphic `lib/core/*.mts` powering Node 24 CLI/MCP, Cloudflare Workers, and the interactive Atomic Design workbench on `northstar.helms.ai`.

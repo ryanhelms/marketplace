@@ -20,6 +20,8 @@ import {
   type AutonomyMode,
   type DeadLetterEntry,
   type HygieneFinding,
+  type PayloadSanitizerPort,
+  type PayloadScanResult,
   type RoadmapRegistryInput,
   type ValidationResult,
 } from './types.mts';
@@ -55,15 +57,21 @@ export function scanTextForLeaks(text: string, source = 'payload'): HygieneFindi
   return findings;
 }
 
-export function scanPayloadMap(filesMap: Readonly<Record<string, string>>): {
-  readonly ok: boolean;
-  readonly findings: HygieneFinding[];
-} {
+export function scanPayloadMap(filesMap: Readonly<Record<string, string>>): PayloadScanResult {
   const findings: HygieneFinding[] = [];
   for (const [name, content] of Object.entries(filesMap)) {
     findings.push(...scanTextForLeaks(content, name));
   }
-  return { ok: findings.length === 0, findings };
+  return { ok: findings.length === 0, findings, provider: 'builtin-regex-fallback' };
+}
+
+/** GoF Strategy: built-in browser-native regex sanitizer fallback when no dlp-sanitizer@0.1 SPI provider is installed. */
+export class BuiltinPayloadSanitizerStrategy implements PayloadSanitizerPort {
+  readonly id = 'builtin-regex-fallback';
+
+  scanPayloadMap(filesMap: Readonly<Record<string, string>>): PayloadScanResult {
+    return scanPayloadMap(filesMap);
+  }
 }
 
 /** EIP Dead Letter / Invalid Message Channel collecting rejected or invalid payloads. */
