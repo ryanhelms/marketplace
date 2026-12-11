@@ -7,6 +7,15 @@ All notable changes to this project are documented here. Versions follow
 
 ## [Unreleased]
 
+## [1.41.0] - 2026-12-11
+
+### Added
+
+- deploy plugin-forge 0.5.0 (#86) (f036c4f)
+  Vendors plugin-forge 0.5.0 (was 0.4.1) from ryanhelms/plugin-forge@a504118, built, tested and strict-validated by ryanhelms/plugin-forge CI (https://github.com/ryanhelms/plugin-forge/actions/runs/48797193731).
+- deploy crew 0.2.0 (#85) (a4ec395)
+  Vendors crew 0.2.0 (was 0.1.0) from ryanhelms/crew@9fe334b, built, tested and strict-validated by ryanhelms/crew CI (https://github.com/ryanhelms/crew/actions/runs/48797201005).
+
 ## [1.40.0] - 2026-12-11
 
 ### Added
