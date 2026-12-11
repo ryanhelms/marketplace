@@ -1,5 +1,4 @@
-// Zero-dependency SemVer 2.0.0 parser, comparator, range evaluator, and Option C compatibility-epoch helpers.
-// Used across local IoC resolution (container.mjs, lite.mjs), TCK version pinning, contract linting/diffing, and CLI/MCP.
+// Zero-dependency Strict TypeScript SemVer 2.0.0 Engine + Value Object Classes & Option C Epoch Helpers.
 
 export const SEMVER_RE =
   /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-((?:0|[1-9]\d*|\d*[a-zA-Z-][0-9a-zA-Z-]*)(?:\.(?:0|[1-9]\d*|\d*[a-zA-Z-][0-9a-zA-Z-]*))*))?(?:\+([0-9a-zA-Z-]+(?:\.[0-9a-zA-Z-]+)*))?$/;
@@ -14,8 +13,43 @@ const CONTRACT_STEM_RE =
 
 const EPOCH_RE = /^(?:([1-9]\d*)|0\.(0|[1-9]\d*))$/;
 
-export function parseSemver(input) {
-  const s = String(input || '').trim();
+export interface ParsedSemver {
+  readonly major: number;
+  readonly minor: number;
+  readonly patch: number;
+  readonly prerelease: readonly string[];
+  readonly build: readonly string[];
+  readonly raw: string;
+}
+
+export interface ParsedContractEpoch {
+  readonly epoch: string;
+  readonly major: number;
+  readonly minor: number | null;
+  readonly preReleaseChannel: boolean;
+}
+
+export interface ParsedContractRef {
+  readonly contract: string;
+  readonly contractVersion: string | null;
+  readonly contractRange: string | null;
+}
+
+interface CoreVer {
+  readonly major: number;
+  readonly minor: number;
+  readonly patch: number;
+  readonly prerelease: readonly string[];
+}
+
+interface Comparator {
+  readonly op: '=' | '>' | '>=' | '<' | '<=';
+  readonly ver: CoreVer;
+  readonly any?: boolean;
+}
+
+export function parseSemver(input: unknown): ParsedSemver | null {
+  const s = String(input ?? '').trim();
   const m = s.match(SEMVER_RE);
   if (!m) return null;
   return {
@@ -28,17 +62,17 @@ export function parseSemver(input) {
   };
 }
 
-export function isValidSemver(input) {
+export function isValidSemver(input: unknown): boolean {
   return parseSemver(input) !== null;
 }
 
-function comparePreIdentifiers(a, b) {
+function comparePreIdentifiers(a: readonly string[], b: readonly string[]): number {
   const len = Math.max(a.length, b.length);
   for (let i = 0; i < len; i += 1) {
-    if (i >= a.length) return -1;
-    if (i >= b.length) return 1;
     const ai = a[i];
     const bi = b[i];
+    if (ai === undefined) return -1;
+    if (bi === undefined) return 1;
     if (ai === bi) continue;
     const aNum = /^[0-9]+$/.test(ai);
     const bNum = /^[0-9]+$/.test(bi);
@@ -50,7 +84,7 @@ function comparePreIdentifiers(a, b) {
   return 0;
 }
 
-export function compareSemver(a, b) {
+export function compareSemver(a: string | CoreVer | null | undefined, b: string | CoreVer | null | undefined): number {
   const pa = typeof a === 'string' ? parseSemver(a) : a;
   const pb = typeof b === 'string' ? parseSemver(b) : b;
   if (!pa || !pb) return 0;
@@ -65,17 +99,14 @@ export function compareSemver(a, b) {
   return comparePreIdentifiers(aPre, bPre);
 }
 
-// Option C compatibility epoch:
-// - >=1.0.0 -> "<major>" (e.g. "1.2.3" -> "1")
-// - 0.y.z   -> "0.<minor>" (e.g. "0.2.1" -> "0.2")
-export function semverEpoch(version) {
+export function semverEpoch(version: string | CoreVer | null | undefined): string | null {
   const sv = typeof version === 'string' ? parseSemver(version) : version;
   if (!sv) return null;
   return sv.major > 0 ? String(sv.major) : `0.${sv.minor}`;
 }
 
-export function parseContractEpoch(contractId) {
-  const s = String(contractId || '').trim();
+export function parseContractEpoch(contractId: unknown): ParsedContractEpoch | null {
+  const s = String(contractId ?? '').trim();
   const at = s.lastIndexOf('@');
   if (at <= 0) return null;
   const epochStr = s.slice(at + 1);
@@ -87,18 +118,18 @@ export function parseContractEpoch(contractId) {
   return { epoch: epochStr, major: 0, minor: Number(m[2]), preReleaseChannel: true };
 }
 
-export function channelToDefaultVersion(contractId) {
+export function channelToDefaultVersion(contractId: unknown): string | null {
   const ep = parseContractEpoch(contractId);
   if (!ep) return null;
   return ep.major > 0 ? `${ep.major}.0.0` : `0.${ep.minor}.0`;
 }
 
-export function channelToDefaultRange(contractId) {
+export function channelToDefaultRange(contractId: unknown): string | null {
   const def = channelToDefaultVersion(contractId);
   return def ? `^${def}` : null;
 }
 
-export function contractVersionMatchesChannel(contractId, version) {
+export function contractVersionMatchesChannel(contractId: unknown, version: string | CoreVer | null | undefined): boolean {
   const ep = parseContractEpoch(contractId);
   const sv = typeof version === 'string' ? parseSemver(version) : version;
   if (!ep || !sv) return false;
@@ -106,7 +137,7 @@ export function contractVersionMatchesChannel(contractId, version) {
   return sv.major === 0 && sv.minor === ep.minor;
 }
 
-export function resolveProviderContractVersion(descriptor) {
+export function resolveProviderContractVersion(descriptor: { contract?: string; contractVersion?: string } | null | undefined): string | null {
   if (!descriptor || typeof descriptor !== 'object') return null;
   if (descriptor.contractVersion && isValidSemver(descriptor.contractVersion)) {
     return String(descriptor.contractVersion).trim();
@@ -114,15 +145,25 @@ export function resolveProviderContractVersion(descriptor) {
   return channelToDefaultVersion(descriptor.contract);
 }
 
-function isWild(part) {
+function isWild(part: string | undefined): boolean {
   return part === undefined || part === '' || part === '*' || part === 'x' || part === 'X';
 }
 
-function makeVer(major, minor = 0, patch = 0, prerelease = []) {
+function makeVer(major: number, minor = 0, patch = 0, prerelease: readonly string[] = []): CoreVer {
   return { major, minor, patch, prerelease };
 }
 
-function parsePartial(str) {
+interface PartialVer {
+  majorWild: boolean;
+  minorWild: boolean;
+  patchWild: boolean;
+  major: number;
+  minor: number;
+  patch: number;
+  prerelease: readonly string[];
+}
+
+function parsePartial(str: string): PartialVer | null {
   const m = String(str || '').trim().match(PARTIAL_VER_RE);
   if (!m) return null;
   const majorWild = isWild(m[1]);
@@ -139,21 +180,21 @@ function parsePartial(str) {
   };
 }
 
-function expandComparatorToken(token) {
+function expandComparatorToken(token: string): Comparator[] | null {
   const trimmed = token.trim();
   if (!trimmed || trimmed === '*' || trimmed === 'x' || trimmed === 'X') {
     return [{ op: '>=', ver: makeVer(0, 0, 0), any: true }];
   }
   const m = trimmed.match(COMP_TOKEN_RE);
   if (!m) return null;
-  const op = m[1] || '=';
-  const p = parsePartial(m[2]);
+  const op = (m[1] || '=') as '=' | '>' | '>=' | '<' | '<=' | '^' | '~';
+  const p = parsePartial(m[2] ?? '');
   if (!p) return null;
 
   if (op === '^') {
     if (p.majorWild) return [{ op: '>=', ver: makeVer(0, 0, 0), any: true }];
     const lower = makeVer(p.major, p.minor, p.patch, p.prerelease);
-    let upper;
+    let upper: CoreVer;
     if (p.major > 0) upper = makeVer(p.major + 1, 0, 0);
     else if (!p.minorWild && p.minor > 0) upper = makeVer(0, p.minor + 1, 0);
     else if (!p.minorWild && !p.patchWild) upper = makeVer(0, 0, p.patch + 1);
@@ -196,17 +237,16 @@ function expandComparatorToken(token) {
   return [{ op, ver: makeVer(p.major, p.minor, p.patch, p.prerelease) }];
 }
 
-function parseComparatorSet(setStr) {
+function parseComparatorSet(setStr: string): Comparator[] | null {
   const trimmed = String(setStr || '').trim();
   if (!trimmed) return null;
 
-  // Support hyphen range: "1.0.0 - 1.4.2"
   const hyphen = trimmed.match(/^([^\s]+)\s+-\s+([^\s]+)$/);
   if (hyphen) {
-    const low = parsePartial(hyphen[1]);
-    const high = parsePartial(hyphen[2]);
+    const low = parsePartial(hyphen[1] ?? '');
+    const high = parsePartial(hyphen[2] ?? '');
     if (!low || !high || low.majorWild || high.majorWild) return null;
-    const comps = [{ op: '>=', ver: makeVer(low.major, low.minor, low.patch, low.prerelease) }];
+    const comps: Comparator[] = [{ op: '>=', ver: makeVer(low.major, low.minor, low.patch, low.prerelease) }];
     if (high.minorWild) comps.push({ op: '<', ver: makeVer(high.major + 1, 0, 0) });
     else if (high.patchWild) comps.push({ op: '<', ver: makeVer(high.major, high.minor + 1, 0) });
     else comps.push({ op: '<=', ver: makeVer(high.major, high.minor, high.patch, high.prerelease) });
@@ -214,7 +254,7 @@ function parseComparatorSet(setStr) {
   }
 
   const tokens = trimmed.split(/\s+/).filter(Boolean);
-  const comps = [];
+  const comps: Comparator[] = [];
   for (const tok of tokens) {
     const expanded = expandComparatorToken(tok);
     if (!expanded) return null;
@@ -223,18 +263,18 @@ function parseComparatorSet(setStr) {
   return comps.length > 0 ? comps : null;
 }
 
-export function parseSemverRange(rangeStr) {
+export function parseSemverRange(rangeStr: unknown): Comparator[][] | null {
   if (typeof rangeStr !== 'string' || !rangeStr.trim()) return null;
   const sets = rangeStr.split('||').map((s) => parseComparatorSet(s));
   if (sets.some((s) => s === null)) return null;
-  return sets;
+  return sets as Comparator[][];
 }
 
-export function isValidSemverRange(rangeStr) {
+export function isValidSemverRange(rangeStr: unknown): boolean {
   return parseSemverRange(rangeStr) !== null;
 }
 
-function testComparator(sv, comp) {
+function testComparator(sv: CoreVer, comp: Comparator): boolean {
   if (comp.any) return true;
   const cmp = compareSemver(sv, comp.ver);
   if (comp.op === '=') return cmp === 0;
@@ -245,7 +285,11 @@ function testComparator(sv, comp) {
   return false;
 }
 
-export function satisfiesSemver(version, rangeStr, { includePrerelease = false } = {}) {
+export function satisfiesSemver(
+  version: string | CoreVer | null | undefined,
+  rangeStr: string,
+  { includePrerelease = false }: { includePrerelease?: boolean } = {},
+): boolean {
   const sv = typeof version === 'string' ? parseSemver(version) : version;
   if (!sv) return false;
   const sets = parseSemverRange(rangeStr);
@@ -261,13 +305,9 @@ export function satisfiesSemver(version, rangeStr, { includePrerelease = false }
     }
     if (!allMatch) continue;
 
-    // SemVer prerelease safety gate: a prerelease version only matches a comparator set
-    // if includePrerelease=true OR some comparator in the set carries a prerelease on the same [major,minor,patch].
     if (!includePrerelease && sv.prerelease.length > 0) {
       const allowedTuple = comps.some(
         (c) =>
-          c.ver &&
-          c.ver.prerelease &&
           c.ver.prerelease.length > 0 &&
           c.ver.major === sv.major &&
           c.ver.minor === sv.minor &&
@@ -280,42 +320,37 @@ export function satisfiesSemver(version, rangeStr, { includePrerelease = false }
   return false;
 }
 
-export function maxSatisfying(versions, rangeStr, opts = {}) {
+export function maxSatisfying(
+  versions: ReadonlyArray<string | ParsedSemver>,
+  rangeStr: string,
+  opts: { includePrerelease?: boolean } = {},
+): string | null {
   const matching = (Array.isArray(versions) ? versions : [])
     .map((v) => (typeof v === 'string' ? parseSemver(v) : v))
-    .filter((v) => v && satisfiesSemver(v, rangeStr, opts));
+    .filter((v): v is ParsedSemver => Boolean(v) && satisfiesSemver(v, rangeStr, opts));
   if (matching.length === 0) return null;
   matching.sort((a, b) => compareSemver(b, a));
-  return matching[0].raw;
+  return matching[0]?.raw ?? null;
 }
 
-// Ergonomic contract reference parser for CLI/MCP/API inputs:
-// - "harness-discovery@1"         -> { contract: "harness-discovery@1", contractVersion: null, contractRange: null }
-// - "acme.com/memory@0.2"         -> { contract: "acme.com/memory@0.2", contractVersion: null, contractRange: null }
-// - "harness-discovery@1.2.0"     -> { contract: "harness-discovery@1", contractVersion: "1.2.0", contractRange: "1.2.0" }
-// - "acme.com/memory@0.2.3"       -> { contract: "acme.com/memory@0.2", contractVersion: "0.2.3", contractRange: "0.2.3" }
-// - "harness-discovery@^1.1.0"    -> { contract: "harness-discovery@1", contractVersion: null, contractRange: "^1.1.0" }
-export function parseContractRef(ref) {
-  const raw = String(ref || '').trim();
+export function parseContractRef(ref: unknown): ParsedContractRef | null {
+  const raw = String(ref ?? '').trim();
   const at = raw.lastIndexOf('@');
   if (at <= 0) return null;
   const stem = raw.slice(0, at);
   const spec = raw.slice(at + 1);
   if (!CONTRACT_STEM_RE.test(stem)) return null;
 
-  // Already a canonical compatibility-epoch channel (@1 or @0.2)
   if (EPOCH_RE.test(spec)) {
     return { contract: `${stem}@${spec}`, contractVersion: null, contractRange: null };
   }
 
-  // Exact SemVer (@1.2.0 or @0.2.3-rc.1)
   const exact = parseSemver(spec);
   if (exact) {
     const epoch = semverEpoch(exact);
     return { contract: `${stem}@${epoch}`, contractVersion: exact.raw, contractRange: exact.raw };
   }
 
-  // Caret/tilde/comparator range with clear base epoch (e.g. @^1.1.0, @~0.2.1, @>=1.2.0)
   const rangeMatch = spec.match(/^(?:\^|~|>=|>|=)(\d+)\.(\d+)/);
   if (rangeMatch && isValidSemverRange(spec)) {
     const maj = Number(rangeMatch[1]);
@@ -325,4 +360,90 @@ export function parseContractRef(ref) {
   }
 
   return null;
+}
+
+// --- Immutable OOP Value Objects for ergonomic TypeScript consumers ---
+
+export class SemverVersion implements ParsedSemver {
+  readonly major: number;
+  readonly minor: number;
+  readonly patch: number;
+  readonly prerelease: readonly string[];
+  readonly build: readonly string[];
+  readonly raw: string;
+
+  private constructor(parsed: ParsedSemver) {
+    this.major = parsed.major;
+    this.minor = parsed.minor;
+    this.patch = parsed.patch;
+    this.prerelease = Object.freeze([...parsed.prerelease]);
+    this.build = Object.freeze([...parsed.build]);
+    this.raw = parsed.raw;
+    Object.freeze(this);
+  }
+
+  static parse(input: string): SemverVersion {
+    const p = parseSemver(input);
+    if (!p) throw new Error(`Invalid SemVer 2.0.0 version: "${input}"`);
+    return new SemverVersion(p);
+  }
+
+  static tryParse(input: unknown): SemverVersion | null {
+    const p = parseSemver(input);
+    return p ? new SemverVersion(p) : null;
+  }
+
+  epoch(): string {
+    return this.major > 0 ? String(this.major) : `0.${this.minor}`;
+  }
+
+  isPrerelease(): boolean {
+    return this.prerelease.length > 0;
+  }
+
+  compareTo(other: string | SemverVersion): number {
+    return compareSemver(this, other);
+  }
+
+  satisfies(range: string | SemverRange, opts?: { includePrerelease?: boolean }): boolean {
+    return satisfiesSemver(this, typeof range === 'string' ? range : range.raw, opts);
+  }
+
+  matchesChannel(contractId: string): boolean {
+    return contractVersionMatchesChannel(contractId, this);
+  }
+
+  toString(): string {
+    return this.raw;
+  }
+}
+
+export class SemverRange {
+  readonly raw: string;
+
+  private constructor(raw: string) {
+    this.raw = raw;
+    Object.freeze(this);
+  }
+
+  static parse(input: string): SemverRange {
+    if (!isValidSemverRange(input)) throw new Error(`Invalid SemVer range: "${input}"`);
+    return new SemverRange(input.trim());
+  }
+
+  static tryParse(input: unknown): SemverRange | null {
+    return typeof input === 'string' && isValidSemverRange(input) ? new SemverRange(input.trim()) : null;
+  }
+
+  test(version: string | SemverVersion, opts?: { includePrerelease?: boolean }): boolean {
+    return satisfiesSemver(version, this.raw, opts);
+  }
+
+  maxSatisfying(versions: ReadonlyArray<string | SemverVersion>, opts?: { includePrerelease?: boolean }): string | null {
+    return maxSatisfying(versions, this.raw, opts);
+  }
+
+  toString(): string {
+    return this.raw;
+  }
 }

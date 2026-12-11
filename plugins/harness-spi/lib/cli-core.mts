@@ -1,9 +1,9 @@
-// Contract-Bound CLI Core — single deterministic JSON action layer executed by scripts/harness-spi.mjs.
-// All MCP tools and resources strictly execute scripts/harness-spi.mjs (MCP -> CLI -> Resolved Contract URI).
+// Contract-Bound CLI Core — single deterministic JSON action layer executed by scripts/harness-spi.mts.
+// All MCP tools and resources strictly execute scripts/harness-spi.mts (MCP -> CLI -> Resolved Contract URI).
 import fs from 'node:fs';
 import path from 'node:path';
-import { createCatalogClient } from './catalog-client.mjs';
-import { planPluginConstruction } from './construct.mjs';
+import { createCatalogClient } from './catalog-client.mts';
+import { planPluginConstruction } from './construct.mts';
 import {
   diffContracts,
   fetchRegistryFeed,
@@ -12,7 +12,7 @@ import {
   loadContractDir,
   publishContract,
   registerFederatedDomain,
-} from './contracts-lifecycle.mjs';
+} from './contracts-lifecycle.mts';
 import {
   bindContract,
   createSpiContainer,
@@ -23,8 +23,8 @@ import {
   readWorkspaceBindings,
   registerProvider,
   unregisterProvider,
-} from './container.mjs';
-import { createSpiEvent, dispatchContractEvent, listSubscriptions } from './events.mjs';
+} from './container.mts';
+import { createSpiEvent, dispatchContractEvent, listSubscriptions } from './events.mts';
 import {
   SPI_VERSION,
   checkDescriptorPermissions,
@@ -33,7 +33,7 @@ import {
   spiConfigPath,
   spiRunDir,
   writeJsonAtomic,
-} from './paths.mjs';
+} from './paths.mts';
 import {
   compareSemver,
   contractVersionMatchesChannel,
@@ -43,9 +43,10 @@ import {
   resolveProviderContractVersion,
   satisfiesSemver,
   semverEpoch,
-} from './semver.mjs';
-import { runTckVerification } from './tck.mjs';
-import { fetchContractFromUri, installLocalContract, resolveContractUri } from './uri-resolver.mjs';
+} from './semver.mts';
+import { runTckVerification } from './tck.mts';
+import type { Cardinality, CatalogMode, ContractSpecification, FailMode, ProviderDescriptor, TckSuite } from './types.mts';
+import { fetchContractFromUri, installLocalContract, resolveContractUri } from './uri-resolver.mts';
 import {
   validateBindingsFile,
   validateCapabilitiesManifest,
@@ -53,10 +54,16 @@ import {
   validatePluginRepo,
   validateProviderDescriptor,
   validateWireOrEventEnvelope,
-} from './validators.mjs';
+} from './validators.mts';
 
-export async function runCliAction(action, args = {}, { env = process.env, cwd = process.cwd() } = {}) {
-  const workspaceRoot = args.workspace || args.workspaceRoot || cwd;
+export type CliActionArgs = Record<string, any>;
+
+export async function runCliAction(
+  action: string,
+  args: CliActionArgs = {},
+  { env = process.env, cwd = process.cwd() }: { readonly env?: NodeJS.ProcessEnv; readonly cwd?: string } = {},
+): Promise<any> {
+  const workspaceRoot: string = args.workspace || args.workspaceRoot || cwd;
 
   switch (action) {
     case 'catalog.discover': {
@@ -154,15 +161,17 @@ export async function runCliAction(action, args = {}, { env = process.env, cwd =
         contractId: args.contract,
         version: args.version || null,
         name: args.name || null,
-        cardinality: args.cardinality || 'singleton',
-        failMode: args.failMode || args.fail_mode || null,
+        cardinality: (args.cardinality || 'singleton') as Cardinality,
+        failMode: (args.failMode || args.fail_mode || null) as FailMode | null,
         summary: args.summary || '',
         dir: args.dir || cwd,
       });
     }
 
     case 'contract.lint': {
-      if (args.contractObj) return lintContract({ contract: args.contractObj, tck: args.tckObj || null });
+      if (args.contractObj) {
+        return lintContract({ contract: args.contractObj as ContractSpecification, tck: (args.tckObj as TckSuite) || null });
+      }
       const target = args.path || args.dir || args.target;
       if (!target) throw new Error('Missing contract directory, file path, or URI');
       if (fs.existsSync(path.resolve(cwd, target))) {
@@ -182,7 +191,7 @@ export async function runCliAction(action, args = {}, { env = process.env, cwd =
       const target = args.dir || args.path;
       if (!target) throw new Error('Missing contract directory or file path');
       return installLocalContract(path.resolve(cwd, target), {
-        scope: args.scope || 'user',
+        scope: (args.scope || 'user') as 'user' | 'workspace',
         workspaceRoot,
         env,
       });
@@ -190,11 +199,11 @@ export async function runCliAction(action, args = {}, { env = process.env, cwd =
 
     case 'contract.diff': {
       if (!args.oldPath || !args.newPath) throw new Error('Both oldPath and newPath are required');
-      const loadSide = async (ref) => {
+      const loadSide = async (ref: string): Promise<ContractSpecification | null> => {
         const abs = path.resolve(cwd, ref);
         if (fs.existsSync(abs)) return loadContractDir(abs).contract;
         const res = await fetchContractFromUri(ref, { env, cwd });
-        if (!res.ok) throw new Error(`Failed to resolve contract "${ref}": ${res.error}`);
+        if (!res.ok || !res.contract) throw new Error(`Failed to resolve contract "${ref}": ${res.error}`);
         return res.contract;
       };
       const [oldContract, newContract] = await Promise.all([loadSide(args.oldPath), loadSide(args.newPath)]);
@@ -265,7 +274,10 @@ export async function runCliAction(action, args = {}, { env = process.env, cwd =
       const channel = args.channel ? String(args.channel).trim() : null;
       const validVersion = isValidSemver(version);
       const validRange = range ? isValidSemverRange(range) : null;
-      const satisfies = validVersion && validRange ? satisfiesSemver(version, range, { includePrerelease: Boolean(args.includePrerelease) }) : null;
+      const satisfies =
+        validVersion && validRange && range
+          ? satisfiesSemver(version, range, { includePrerelease: Boolean(args.includePrerelease) })
+          : null;
       const channelMatch = validVersion && channel ? contractVersionMatchesChannel(channel, version) : null;
       const compareTo = args.compareTo && validVersion && isValidSemver(args.compareTo) ? compareSemver(version, args.compareTo) : null;
       const parsedRef = args.ref ? parseContractRef(args.ref) : null;
@@ -347,7 +359,7 @@ export async function runCliAction(action, args = {}, { env = process.env, cwd =
     }
 
     case 'providers.register': {
-      const desc = args.descriptor;
+      const desc = args.descriptor as ProviderDescriptor | undefined;
       if (!desc) throw new Error('Missing provider descriptor');
       return registerProvider(desc, { env });
     }
@@ -364,7 +376,7 @@ export async function runCliAction(action, args = {}, { env = process.env, cwd =
         const channel = ref ? ref.contract : args.contract;
         const contractRange = args.contractRange || args.contract_range || args.range || ref?.contractRange || null;
         return container.explain(channel, {
-          cardinality: args.cardinality || 'singleton',
+          cardinality: (args.cardinality || 'singleton') as Cardinality,
           requiredFeatures: Array.isArray(args.requiredFeatures) ? args.requiredFeatures : [],
           contractRange,
           includePrerelease: Boolean(args.includePrerelease || args.include_prerelease),
@@ -384,9 +396,9 @@ export async function runCliAction(action, args = {}, { env = process.env, cwd =
         contractRange: args.contractRange ?? args.contract_range ?? args.range ?? ref?.contractRange ?? null,
         order: args.order ?? null,
         disabled: args.disabled ?? null,
-        mode: args.mode ?? null,
-        failMode: args.failMode ?? args.fail_mode ?? null,
-        scope: args.scope || 'user',
+        mode: (args.mode ?? null) as Cardinality | null,
+        failMode: (args.failMode ?? args.fail_mode ?? null) as FailMode | null,
+        scope: (args.scope || 'user') as 'user' | 'workspace',
         workspaceRoot,
         env,
       });
@@ -410,12 +422,12 @@ export async function runCliAction(action, args = {}, { env = process.env, cwd =
       const ev = createSpiEvent({
         contract: args.contract,
         type: args.type || 'instruction.changed',
-        source: 'harness-spi-studio@0.3.0',
+        source: 'harness-spi-studio@0.4.0',
         subject: args.subject || null,
         data: args.data || { scope: 'global', harness: 'claude', synthetic: true },
       });
       const out = dispatchContractEvent(ev, { env, sync: true, ignoreCooldown: true });
-      return { ok: true, contract: args.contract, subscriptionCount: subs.length, event: ev, ...out };
+      return { ...out, contract: args.contract, subscriptionCount: subs.length, event: ev };
     }
 
     case 'config.get': {
@@ -452,10 +464,10 @@ export async function runCliAction(action, args = {}, { env = process.env, cwd =
     }
 
     case 'config.mode': {
-      const valid = ['http-with-cache', 'http-only', 'local-only'];
+      const valid: readonly CatalogMode[] = ['http-with-cache', 'http-only', 'local-only'];
       if (!valid.includes(args.mode)) throw new Error(`Invalid catalogMode "${args.mode}" (valid: ${valid.join(', ')})`);
       const cfg = readSpiConfig({ env });
-      const payload = { ...cfg, spiVersion: SPI_VERSION, catalogMode: args.mode, updatedAt: new Date().toISOString() };
+      const payload = { ...cfg, spiVersion: SPI_VERSION, catalogMode: args.mode as CatalogMode, updatedAt: new Date().toISOString() };
       writeJsonAtomic(spiConfigPath(env), payload);
       return { ok: true, file: spiConfigPath(env), catalogMode: args.mode };
     }
@@ -470,15 +482,29 @@ export async function runCliAction(action, args = {}, { env = process.env, cwd =
     case 'doctor': {
       const home = resolveSpiHome(env);
       const providers = listProviders(null, { env });
-      const issues = [];
-      const pruned = [];
+      const issues: Array<Record<string, unknown>> = [];
+      const pruned: string[] = [];
 
       for (const p of providers) {
         if (!p.permissions.ok) {
-          issues.push({ severity: 'error', kind: 'permissions', contract: p.contract, id: p.id, file: p.file, detail: p.permissions.reason });
+          issues.push({
+            severity: 'error',
+            kind: 'permissions',
+            contract: p.contract,
+            id: p.id,
+            file: p.file,
+            detail: p.permissions.reason,
+          });
         }
         if (!p.health.ok) {
-          issues.push({ severity: 'warn', kind: 'stale-provider', contract: p.contract, id: p.id, file: p.file, detail: p.health.reason });
+          issues.push({
+            severity: 'warn',
+            kind: 'stale-provider',
+            contract: p.contract,
+            id: p.id,
+            file: p.file,
+            detail: p.health.reason,
+          });
           if (args.prune) {
             try {
               fs.unlinkSync(p.file);
@@ -491,7 +517,7 @@ export async function runCliAction(action, args = {}, { env = process.env, cwd =
       }
 
       const runDir = spiRunDir(env);
-      const sockets = [];
+      const sockets: Array<{ file: string; permissions: ReturnType<typeof checkDescriptorPermissions> }> = [];
       if (fs.existsSync(runDir)) {
         for (const ent of fs.readdirSync(runDir)) {
           if (ent.endsWith('.sock')) {

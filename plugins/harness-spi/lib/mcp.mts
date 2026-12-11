@@ -1,6 +1,6 @@
 // Ultra-Thin Harness SPI SDK MCP Server + SEP-1865 MCP Apps Visual Studio (ui://harness-spi/studio.html).
 // STRICT ARCHITECTURE INVARIANT:
-// Every MCP tool and data resource MUST execute scripts/harness-spi.mjs via CLI subprocess (`MCP -> CLI -> Resolved Contract URI`).
+// Every MCP tool and data resource MUST execute scripts/harness-spi.mts via CLI subprocess (`MCP -> CLI -> Resolved Contract URI`).
 // This module intentionally imports ZERO runtime, container, validator, or catalog modules directly.
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
@@ -9,9 +9,9 @@ import readline from 'node:readline';
 import { fileURLToPath } from 'node:url';
 
 const PLUGIN_ROOT = path.resolve(fileURLToPath(new URL('..', import.meta.url)));
-const CLI_ENTRY = path.join(PLUGIN_ROOT, 'scripts', 'harness-spi.mjs');
-const PKG = JSON.parse(fs.readFileSync(path.join(PLUGIN_ROOT, 'package.json'), 'utf8'));
-const PROTOCOL_VERSIONS = ['2025-11-25', '2025-06-18', '2025-03-26', '2024-11-05'];
+const CLI_ENTRY = path.join(PLUGIN_ROOT, 'scripts', 'harness-spi.mts');
+const PKG = JSON.parse(fs.readFileSync(path.join(PLUGIN_ROOT, 'package.json'), 'utf8')) as { version: string };
+const PROTOCOL_VERSIONS = ['2025-11-25', '2025-06-18', '2025-03-26', '2024-11-05'] as const;
 
 export const STUDIO_RESOURCE_URI = 'ui://harness-spi/studio.html';
 export const MCP_APP_MIME = 'text/html;profile=mcp-app';
@@ -28,7 +28,23 @@ const STUDIO_PANE_UI = {
 };
 const APP_ONLY_META = { ui: { visibility: ['app'] } };
 
-function loadStudioHtml(env = process.env) {
+interface McpToolDef {
+  readonly name: string;
+  readonly title?: string;
+  readonly description: string;
+  readonly _meta?: Record<string, unknown>;
+  readonly inputSchema: Record<string, unknown>;
+  readonly handler: (args: Record<string, any>) => Promise<Record<string, any>>;
+}
+
+export interface JsonRpcRequest {
+  readonly jsonrpc?: string;
+  readonly id?: string | number | null;
+  readonly method?: string;
+  readonly params?: Record<string, any>;
+}
+
+function loadStudioHtml(env: NodeJS.ProcessEnv = process.env): string {
   const overridePath = env.HARNESS_SPI_STUDIO_HTML;
   const target = overridePath ? path.resolve(overridePath) : path.join(PLUGIN_ROOT, 'assets', 'studio.html');
   if (!fs.existsSync(target)) {
@@ -37,7 +53,7 @@ function loadStudioHtml(env = process.env) {
   return fs.readFileSync(target, 'utf8');
 }
 
-function pushFlag(argv, name, value) {
+function pushFlag(argv: string[], name: string, value: unknown): void {
   if (value === undefined || value === null || value === '') return;
   if (typeof value === 'boolean') {
     if (value) argv.push(`--${name}`);
@@ -47,12 +63,15 @@ function pushFlag(argv, name, value) {
 }
 
 // Strict CLI subprocess executor backing 100% of MCP operations.
-export function invokeCli(argv, { env = process.env, cwd = process.cwd(), timeoutMs = 30_000 } = {}) {
+export function invokeCli(
+  argv: string[],
+  { env = process.env, cwd = process.cwd(), timeoutMs = 30_000 }: { readonly env?: NodeJS.ProcessEnv; readonly cwd?: string; readonly timeoutMs?: number } = {},
+): Promise<Record<string, any>> {
   return new Promise((resolve) => {
     let stdout = '';
     let stderr = '';
     let settled = false;
-    const finish = (val) => {
+    const finish = (val: Record<string, any>) => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
@@ -75,20 +94,20 @@ export function invokeCli(argv, { env = process.env, cwd = process.cwd(), timeou
       finish({ ok: false, error: `harness-spi CLI timed out after ${timeoutMs}ms`, cliArgv: argv });
     }, timeoutMs);
 
-    child.stdout.on('data', (chunk) => {
+    child.stdout.on('data', (chunk: Buffer) => {
       stdout += chunk.toString('utf8');
     });
-    child.stderr.on('data', (chunk) => {
+    child.stderr.on('data', (chunk: Buffer) => {
       stderr += chunk.toString('utf8');
     });
-    child.on('error', (err) => {
+    child.on('error', (err: Error) => {
       finish({ ok: false, error: `Failed to execute harness-spi CLI: ${err.message}`, cliArgv: argv });
     });
-    child.on('close', (code) => {
+    child.on('close', (code: number | null) => {
       const outTrim = stdout.trim();
       if (outTrim) {
         try {
-          finish(JSON.parse(outTrim));
+          finish(JSON.parse(outTrim) as Record<string, any>);
           return;
         } catch {
           // fall through to stderr / raw error
@@ -97,7 +116,7 @@ export function invokeCli(argv, { env = process.env, cwd = process.cwd(), timeou
       const errTrim = stderr.trim();
       if (errTrim) {
         try {
-          finish(JSON.parse(errTrim));
+          finish(JSON.parse(errTrim) as Record<string, any>);
           return;
         } catch {
           finish({ ok: false, error: errTrim, exitCode: code, cliArgv: argv });
@@ -109,8 +128,8 @@ export function invokeCli(argv, { env = process.env, cwd = process.cwd(), timeou
   });
 }
 
-function buildTools(defaultCwd, env) {
-  const run = (argv) => invokeCli(argv, { env, cwd: defaultCwd });
+function buildTools(defaultCwd: string, env: NodeJS.ProcessEnv): McpToolDef[] {
+  const run = (argv: string[]) => invokeCli(argv, { env, cwd: defaultCwd });
 
   return [
     // --- Studio & Discovery ---
@@ -382,7 +401,7 @@ function buildTools(defaultCwd, env) {
       },
     },
 
-    // --- Comprehensive Validation Tools (Contract, Descriptor, Capabilities, Envelope, Bindings, Plugin) ---
+    // --- Comprehensive Validation Tools ---
     {
       name: 'spi_contract_validate',
       title: 'Validate SPI Contract & TCK',
@@ -832,7 +851,7 @@ function buildTools(defaultCwd, env) {
       },
     },
 
-    // --- App-Only Tools (visibility: ["app"]) for eager MCP App Studio interactions ---
+    // --- App-Only Tools (visibility: ["app"]) ---
     {
       name: 'spi_app_state',
       description: 'App-only state hydration for Harness SPI Studio.',
@@ -900,18 +919,19 @@ function buildTools(defaultCwd, env) {
   ];
 }
 
-export async function handleRpc(request, { defaultCwd = process.cwd(), env = process.env } = {}) {
+export async function handleRpc(
+  request: JsonRpcRequest | null | undefined,
+  { defaultCwd = process.cwd(), env = process.env }: { readonly defaultCwd?: string; readonly env?: NodeJS.ProcessEnv } = {},
+): Promise<Record<string, any> | null> {
   const { method, id, params = {} } = request ?? {};
   if (id === undefined) return null;
 
-  const ok = (result) => ({ jsonrpc: '2.0', id, result });
-  const err = (code, message) => ({ jsonrpc: '2.0', id, error: { code, message } });
-  if (request.jsonrpc !== '2.0') return err(-32600, 'Invalid JSON-RPC request');
+  const ok = (result: unknown) => ({ jsonrpc: '2.0', id, result });
+  const err = (code: number, message: string) => ({ jsonrpc: '2.0', id, error: { code, message } });
+  if (request?.jsonrpc !== '2.0') return err(-32600, 'Invalid JSON-RPC request');
 
   if (method === 'initialize') {
-    const version = PROTOCOL_VERSIONS.includes(params.protocolVersion)
-      ? params.protocolVersion
-      : PROTOCOL_VERSIONS[0];
+    const version = PROTOCOL_VERSIONS.includes(params.protocolVersion) ? params.protocolVersion : PROTOCOL_VERSIONS[0];
     return ok({
       protocolVersion: version,
       capabilities: { tools: {}, resources: {} },
@@ -927,7 +947,8 @@ export async function handleRpc(request, { defaultCwd = process.cwd(), env = pro
         {
           uri: STUDIO_RESOURCE_URI,
           name: 'Harness SPI Studio',
-          description: 'Interactive SEP-1865 MCP App for exploring contracts & base objects, visualizing IoC graphs, constructing plugins, and running TCK verification.',
+          description:
+            'Interactive SEP-1865 MCP App for exploring contracts & base objects, visualizing IoC graphs, constructing plugins, and running TCK verification.',
           mimeType: MCP_APP_MIME,
           _meta: { ui: { prefersBorder: false } },
         },
@@ -1025,22 +1046,26 @@ export async function handleRpc(request, { defaultCwd = process.cwd(), env = pro
       ...(isErr ? { isError: true } : {}),
     });
   } catch (e) {
+    const msg = e instanceof Error ? e.message : String(e);
     return ok({
-      content: [{ type: 'text', text: JSON.stringify({ ok: false, error: e.message }, null, 2) }],
-      structuredContent: { ok: false, error: e.message },
+      content: [{ type: 'text', text: JSON.stringify({ ok: false, error: msg }, null, 2) }],
+      structuredContent: { ok: false, error: msg },
       isError: true,
     });
   }
 }
 
-export function startMcpStdioServer({ defaultCwd = process.cwd(), env = process.env } = {}) {
+export function startMcpStdioServer({
+  defaultCwd = process.cwd(),
+  env = process.env,
+}: { readonly defaultCwd?: string; readonly env?: NodeJS.ProcessEnv } = {}): void {
   const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
   rl.on('line', async (line) => {
     const trimmed = line.trim();
     if (!trimmed) return;
-    let req;
+    let req: JsonRpcRequest;
     try {
-      req = JSON.parse(trimmed);
+      req = JSON.parse(trimmed) as JsonRpcRequest;
     } catch {
       process.stdout.write(`${JSON.stringify({ jsonrpc: '2.0', id: null, error: { code: -32700, message: 'Parse error' } })}\n`);
       return;

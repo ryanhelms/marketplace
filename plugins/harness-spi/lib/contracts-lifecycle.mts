@@ -1,7 +1,7 @@
 // Contract Lifecycle Management: init, lint, SemVer breaking-change diff, publish, federate, and What's New feed.
 import fs from 'node:fs';
 import path from 'node:path';
-import { createCatalogClient } from './catalog-client.mjs';
+import { createCatalogClient } from './catalog-client.mts';
 import {
   DEFAULT_CATALOG_URL,
   SPI_VERSION,
@@ -9,19 +9,53 @@ import {
   contractSlug,
   isValidContractId,
   readJsonSafe,
-} from './paths.mjs';
+} from './paths.mts';
 import {
   channelToDefaultVersion,
   compareSemver,
   contractVersionMatchesChannel,
   parseSemver,
-} from './semver.mjs';
+} from './semver.mts';
+import type { Cardinality, ContractSpecification, FailMode, TckSuite } from './types.mts';
 
 export { parseSemver, compareSemver };
 
-const VALID_CARDINALITIES = ['singleton', 'collection', 'pipeline'];
-const VALID_FAIL_MODES = ['fail-open', 'fail-closed'];
-const VALID_TRANSPORTS = ['static', 'state', 'exec', 'ipc', 'hybrid', 'injected'];
+const VALID_CARDINALITIES: readonly string[] = ['singleton', 'collection', 'pipeline'];
+const VALID_FAIL_MODES: readonly string[] = ['fail-open', 'fail-closed'];
+const VALID_TRANSPORTS: readonly string[] = ['static', 'state', 'exec', 'ipc', 'hybrid', 'injected'];
+
+export interface InitContractOptions {
+  readonly contractId: string;
+  readonly version?: string | null;
+  readonly name?: string | null;
+  readonly cardinality?: Cardinality;
+  readonly failMode?: FailMode | null;
+  readonly summary?: string;
+  readonly dir?: string;
+}
+
+export interface ContractLintResult {
+  readonly ok: boolean;
+  readonly contractId?: string | null;
+  readonly version?: string | null;
+  readonly errors: string[];
+  readonly warnings: string[];
+}
+
+export interface ContractDiffResult {
+  readonly ok: boolean;
+  readonly error?: string;
+  readonly oldId?: string;
+  readonly newId?: string;
+  readonly oldVersion?: string;
+  readonly newVersion?: string;
+  readonly requiredBump?: 'major' | 'minor' | 'patch' | 'none';
+  readonly versionCompliant?: boolean;
+  readonly versionReason?: string;
+  readonly breaking?: string[];
+  readonly minor?: string[];
+  readonly patch?: string[];
+}
 
 export function initContractScaffold({
   contractId,
@@ -31,9 +65,9 @@ export function initContractScaffold({
   failMode = null,
   summary = '',
   dir = process.cwd(),
-} = {}) {
+}: InitContractOptions) {
   const ns = classifyContractNamespace(contractId);
-  const resolvedVersion = version ? String(version).trim() : channelToDefaultVersion(contractId);
+  const resolvedVersion: string = version ? String(version).trim() : (channelToDefaultVersion(contractId) ?? '1.0.0');
   if (!parseSemver(resolvedVersion)) {
     throw new Error(`Invalid SemVer version "${resolvedVersion}"`);
   }
@@ -43,7 +77,7 @@ export function initContractScaffold({
   if (!VALID_CARDINALITIES.includes(cardinality)) {
     throw new Error(`Invalid cardinality "${cardinality}" (valid: ${VALID_CARDINALITIES.join(', ')})`);
   }
-  const resolvedFailMode = failMode || (cardinality === 'pipeline' ? 'fail-closed' : 'fail-open');
+  const resolvedFailMode: FailMode = failMode || (cardinality === 'pipeline' ? 'fail-closed' : 'fail-open');
   if (!VALID_FAIL_MODES.includes(resolvedFailMode)) {
     throw new Error(`Invalid failMode "${resolvedFailMode}"`);
   }
@@ -60,7 +94,7 @@ export function initContractScaffold({
       .join(' ');
   const defaultOp = cardinality === 'collection' ? 'list' : cardinality === 'pipeline' ? 'evaluate' : 'query';
 
-  const contract = {
+  const contract: ContractSpecification = {
     id: contractId,
     name: displayName,
     version: resolvedVersion,
@@ -69,13 +103,14 @@ export function initContractScaffold({
     namespace: ns.tier,
     owner: ns.owner,
     cardinality,
-    ...(cardinality === 'pipeline' ? { pipelinePolicy: 'fail-fast-deny' } : {}),
+    ...(cardinality === 'pipeline' ? { pipelinePolicy: 'fail-fast-deny' as const } : {}),
     failMode: resolvedFailMode,
     allowWorkspaceStatic: cardinality === 'collection',
     summary: summary || `${displayName} capability contract for Harness SPI.`,
     tags: [ns.name, cardinality, ...(ns.owner ? [ns.owner] : [])],
     synonyms: [],
-    supportedTransports: cardinality === 'pipeline' ? ['exec', 'ipc', 'hybrid', 'injected'] : ['static', 'state', 'exec', 'ipc', 'hybrid', 'injected'],
+    supportedTransports:
+      cardinality === 'pipeline' ? ['exec', 'ipc', 'hybrid', 'injected'] : ['static', 'state', 'exec', 'ipc', 'hybrid', 'injected'],
     features: {
       required: [defaultOp],
       optional: [],
@@ -104,7 +139,7 @@ export function initContractScaffold({
     },
   };
 
-  const tck = {
+  const tck: TckSuite = {
     spiVersion: SPI_VERSION,
     contract: contractId,
     version: resolvedVersion,
@@ -146,24 +181,31 @@ export function initContractScaffold({
     'utf8',
   );
 
-  return { ok: true, contractId, namespace: ns, outDir, files: [contractFile, tckFile, readmeFile], contract, tck };
+  return { ok: true as const, contractId, namespace: ns, outDir, files: [contractFile, tckFile, readmeFile], contract, tck };
 }
 
-export function loadContractDir(targetPath) {
+export function loadContractDir(targetPath: string): {
+  readonly dir: string;
+  readonly contract: ContractSpecification | null;
+  readonly tck: TckSuite | null;
+} {
   const abs = path.resolve(targetPath);
   if (fs.existsSync(abs) && fs.statSync(abs).isDirectory()) {
-    const contract = readJsonSafe(path.join(abs, 'contract.json'), null);
-    const tck = readJsonSafe(path.join(abs, 'tck.json'), null);
+    const contract = readJsonSafe<ContractSpecification | null>(path.join(abs, 'contract.json'), null);
+    const tck = readJsonSafe<TckSuite | null>(path.join(abs, 'tck.json'), null);
     return { dir: abs, contract, tck };
   }
-  const contract = readJsonSafe(abs, null);
-  const tck = readJsonSafe(path.join(path.dirname(abs), 'tck.json'), null);
+  const contract = readJsonSafe<ContractSpecification | null>(abs, null);
+  const tck = readJsonSafe<TckSuite | null>(path.join(path.dirname(abs), 'tck.json'), null);
   return { dir: path.dirname(abs), contract, tck };
 }
 
-export function lintContract({ contract, tck = null } = {}) {
-  const errors = [];
-  const warnings = [];
+export function lintContract({
+  contract,
+  tck = null,
+}: { readonly contract?: Partial<ContractSpecification> | null; readonly tck?: Partial<TckSuite> | null } = {}): ContractLintResult {
+  const errors: string[] = [];
+  const warnings: string[] = [];
   if (!contract || typeof contract !== 'object') {
     return { ok: false, errors: ['Contract JSON is missing or unreadable'], warnings };
   }
@@ -175,8 +217,8 @@ export function lintContract({ contract, tck = null } = {}) {
   const sv = parseSemver(contract.version);
   if (!sv) {
     errors.push(`Invalid SemVer version "${contract.version}" (expected major.minor.patch[-prerelease]).`);
-  } else if (isValidContractId(contract.id) && !contractVersionMatchesChannel(contract.id, sv)) {
-    const ns = classifyContractNamespace(contract.id);
+  } else if (isValidContractId(contract.id) && !contractVersionMatchesChannel(contract.id!, sv)) {
+    const ns = classifyContractNamespace(contract.id!);
     errors.push(
       `Contract version "${contract.version}" does not match compatibility-epoch channel "@${ns.epoch}" (${ns.preReleaseChannel ? `requires 0.${ns.minor}.x` : `requires ${ns.major}.x.y`}).`,
     );
@@ -185,10 +227,10 @@ export function lintContract({ contract, tck = null } = {}) {
   if (typeof contract.summary !== 'string' || contract.summary.trim().length < 12) {
     errors.push('Missing descriptive "summary" (>= 12 chars for AI search discoverability).');
   }
-  if (!VALID_CARDINALITIES.includes(contract.cardinality)) {
+  if (!VALID_CARDINALITIES.includes(String(contract.cardinality))) {
     errors.push(`Invalid cardinality "${contract.cardinality}" (valid: ${VALID_CARDINALITIES.join(', ')}).`);
   }
-  if (!VALID_FAIL_MODES.includes(contract.failMode)) {
+  if (!VALID_FAIL_MODES.includes(String(contract.failMode))) {
     errors.push(`Invalid failMode "${contract.failMode}" (valid: ${VALID_FAIL_MODES.join(', ')}).`);
   }
   if (!contract.operations || typeof contract.operations !== 'object' || Object.keys(contract.operations).length === 0) {
@@ -208,7 +250,6 @@ export function lintContract({ contract, tck = null } = {}) {
     warnings.push('Add tags[] so AI agents can discover this contract via faceted search.');
   }
 
-  // Validate companion TCK suite when provided
   if (!tck) {
     warnings.push('No companion tck.json found; publishing stable contracts to the public registry requires a TCK suite.');
   } else {
@@ -235,11 +276,10 @@ export function lintContract({ contract, tck = null } = {}) {
   return { ok: errors.length === 0, contractId: contract.id || null, version: contract.version || null, errors, warnings };
 }
 
-// Automated SemVer Breaking-Change Analyzer (inspired by buf breaking / WASI WIT compatibility rules).
-export function diffContracts(oldC, newC) {
-  const breaking = [];
-  const minor = [];
-  const patch = [];
+export function diffContracts(oldC: ContractSpecification | null | undefined, newC: ContractSpecification | null | undefined): ContractDiffResult {
+  const breaking: string[] = [];
+  const minor: string[] = [];
+  const patch: string[] = [];
 
   if (!oldC || !newC) {
     return { ok: false, error: 'Both oldContract and newContract are required' };
@@ -295,22 +335,27 @@ export function diffContracts(oldC, newC) {
     if (!oldOp.required && newOp.required) {
       breaking.push(`Operation "${opName}" changed from optional to required`);
     }
-    const oldInReq = new Set(oldOp.inputSchema?.required || []);
-    const newInReq = new Set(newOp.inputSchema?.required || []);
+    const oldInSchema = oldOp.inputSchema as { required?: string[]; properties?: Record<string, unknown> } | undefined;
+    const newInSchema = newOp.inputSchema as { required?: string[]; properties?: Record<string, unknown> } | undefined;
+    const oldOutSchema = oldOp.outputSchema as { required?: string[]; properties?: Record<string, unknown> } | undefined;
+    const newOutSchema = newOp.outputSchema as { required?: string[]; properties?: Record<string, unknown> } | undefined;
+
+    const oldInReq = new Set(oldInSchema?.required || []);
+    const newInReq = new Set(newInSchema?.required || []);
     for (const field of newInReq) {
       if (!oldInReq.has(field)) breaking.push(`Operation "${opName}" added new required input field "${field}"`);
     }
-    const oldOutReq = new Set(oldOp.outputSchema?.required || []);
-    const newOutReq = new Set(newOp.outputSchema?.required || []);
+    const oldOutReq = new Set(oldOutSchema?.required || []);
+    const newOutReq = new Set(newOutSchema?.required || []);
     for (const field of oldOutReq) {
       if (!newOutReq.has(field)) breaking.push(`Operation "${opName}" removed required output field "${field}"`);
     }
-    const oldInProps = new Set(Object.keys(oldOp.inputSchema?.properties || {}));
-    for (const p of Object.keys(newOp.inputSchema?.properties || {})) {
+    const oldInProps = new Set(Object.keys(oldInSchema?.properties || {}));
+    for (const p of Object.keys(newInSchema?.properties || {})) {
       if (!oldInProps.has(p)) minor.push(`Operation "${opName}" added optional input property "${p}"`);
     }
-    const oldOutProps = new Set(Object.keys(oldOp.outputSchema?.properties || {}));
-    for (const p of Object.keys(newOp.outputSchema?.properties || {})) {
+    const oldOutProps = new Set(Object.keys(oldOutSchema?.properties || {}));
+    for (const p of Object.keys(newOutSchema?.properties || {})) {
       if (!oldOutProps.has(p)) minor.push(`Operation "${opName}" added output property "${p}"`);
     }
   }
@@ -330,7 +375,7 @@ export function diffContracts(oldC, newC) {
     patch.push('Updated summary or aiHints metadata');
   }
 
-  const requiredBump =
+  const requiredBump: 'major' | 'minor' | 'patch' | 'none' =
     breaking.length > 0 ? 'major' : minor.length > 0 ? 'minor' : patch.length > 0 ? 'patch' : 'none';
 
   const oldV = parseSemver(oldC.version);
@@ -379,7 +424,7 @@ export function diffContracts(oldC, newC) {
   };
 }
 
-function resolveRegistryBase(registryUrl, env) {
+function resolveRegistryBase(registryUrl: string | null | undefined, env: NodeJS.ProcessEnv): string {
   const raw = registryUrl || env.HARNESS_SPI_REGISTRY_URL || env.HARNESS_SPI_CATALOG_URL || DEFAULT_CATALOG_URL;
   const u = new URL(raw);
   return `${u.protocol}//${u.host}`;
@@ -391,18 +436,25 @@ export async function publishContract({
   token = null,
   tokenEnv = 'HARNESS_SPI_TOKEN',
   env = process.env,
-} = {}) {
+}: {
+  readonly dir: string;
+  readonly registryUrl?: string | null;
+  readonly token?: string | null;
+  readonly tokenEnv?: string;
+  readonly env?: NodeJS.ProcessEnv;
+}) {
   const loaded = loadContractDir(dir);
   const lint = lintContract(loaded);
-  if (!lint.ok) {
-    return { ok: false, stage: 'lint', ...lint };
+  if (!lint.ok || !loaded.contract) {
+    return { ...lint, ok: false, stage: 'lint' };
   }
   const ns = classifyContractNamespace(loaded.contract.id);
   if (ns.tier === 'local') {
     return {
       ok: false,
       stage: 'namespace',
-      error: 'Contracts under local/* are private drafts and cannot be published to a public registry. Rename to @<org>/<name>@1 or <domain>/<name>@1.',
+      error:
+        'Contracts under local/* are private drafts and cannot be published to a public registry. Rename to @<org>/<name>@1 or <domain>/<name>@1.',
     };
   }
 
@@ -417,7 +469,7 @@ export async function publishContract({
     body: JSON.stringify({ contract: loaded.contract, tck: loaded.tck }),
     signal: AbortSignal.timeout(10_000),
   });
-  const data = await resp.json().catch(() => ({ ok: false, error: `HTTP ${resp.status}` }));
+  const data = (await resp.json().catch(() => ({ ok: false, error: `HTTP ${resp.status}` }))) as Record<string, unknown>;
   return { ...data, status: resp.status, registry: base };
 }
 
@@ -427,7 +479,13 @@ export async function registerFederatedDomain({
   token = null,
   tokenEnv = 'HARNESS_SPI_TOKEN',
   env = process.env,
-} = {}) {
+}: {
+  readonly wellKnownUrl: string;
+  readonly registryUrl?: string | null;
+  readonly token?: string | null;
+  readonly tokenEnv?: string;
+  readonly env?: NodeJS.ProcessEnv;
+}) {
   if (!wellKnownUrl) throw new Error('wellKnownUrl is required (e.g. https://acme.com/.well-known/harness-spi.json)');
   const base = resolveRegistryBase(registryUrl, env);
   const bearer = token || (tokenEnv && env[tokenEnv] ? String(env[tokenEnv]).trim() : '');
@@ -440,16 +498,22 @@ export async function registerFederatedDomain({
     body: JSON.stringify({ wellKnownUrl }),
     signal: AbortSignal.timeout(10_000),
   });
-  const data = await resp.json().catch(() => ({ ok: false, error: `HTTP ${resp.status}` }));
+  const data = (await resp.json().catch(() => ({ ok: false, error: `HTTP ${resp.status}` }))) as Record<string, unknown>;
   return { ...data, status: resp.status, registry: base };
 }
 
-export async function fetchRegistryFeed({ registryUrl = null, env = process.env } = {}) {
+export async function fetchRegistryFeed({
+  registryUrl = null,
+  env = process.env,
+}: { readonly registryUrl?: string | null; readonly env?: NodeJS.ProcessEnv } = {}) {
   if (registryUrl || env.HARNESS_SPI_REGISTRY_URL || env.HARNESS_SPI_CATALOG_URL) {
     const base = resolveRegistryBase(registryUrl, env);
     try {
       const resp = await fetch(`${base}/v0.1/feed.json`, { signal: AbortSignal.timeout(5000) });
-      if (resp.ok) return { ...(await resp.json()), source: 'http', registry: base };
+      if (resp.ok) {
+        const body = (await resp.json()) as Record<string, unknown>;
+        return { ...body, source: 'http', registry: base };
+      }
     } catch {
       // fall through to client discovery
     }
@@ -461,7 +525,7 @@ export async function fetchRegistryFeed({ registryUrl = null, env = process.env 
     source: 'catalog-fallback',
     items: (disc.contracts || []).map((c) => ({
       contract: c.id,
-      version: c.version || '1.0.0',
+      version: (c.version as string) || '1.0.0',
       trust: 'official',
       summary: c.summary,
     })),

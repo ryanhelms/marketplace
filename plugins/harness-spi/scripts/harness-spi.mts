@@ -3,15 +3,15 @@
 // Every MCP tool and resource executes this CLI binary directly.
 import fs from 'node:fs';
 import path from 'node:path';
-import { runCliAction } from '../lib/cli-core.mjs';
-import { startMcpStdioServer } from '../lib/mcp.mjs';
-import { startCatalogServer } from '../server/node-server.mjs';
+import { runCliAction } from '../lib/cli-core.mts';
+import { startMcpStdioServer } from '../lib/mcp.mts';
+import { startCatalogServer } from '../server/node-server.mts';
 
-function parseFlags(argv) {
-  const positional = [];
-  const flags = {};
+function parseFlags(argv: readonly string[]): { readonly positional: string[]; readonly flags: Record<string, string | boolean> } {
+  const positional: string[] = [];
+  const flags: Record<string, string | boolean> = {};
   for (let i = 0; i < argv.length; i += 1) {
-    const tok = argv[i];
+    const tok = argv[i]!;
     if (tok.startsWith('--')) {
       const eq = tok.indexOf('=');
       if (eq !== -1) {
@@ -33,15 +33,15 @@ function parseFlags(argv) {
   return { positional, flags };
 }
 
-function parseJsonFlag(raw, name) {
+function parseJsonFlag(raw: string, name: string): unknown {
   try {
     return JSON.parse(raw);
   } catch (err) {
-    throw new Error(`Invalid JSON for --${name}: ${err.message}`);
+    throw new Error(`Invalid JSON for --${name}: ${err instanceof Error ? err.message : String(err)}`);
   }
 }
 
-function usage() {
+function usage(): string {
   return `harness-spi — Contract-Bound SDK, URI Resolver, Validator, IoC Inspector & TCK Runner
 
 Usage:
@@ -92,7 +92,7 @@ Usage:
 `;
 }
 
-async function main() {
+async function main(): Promise<void> {
   const { positional, flags } = parseFlags(process.argv.slice(2));
   const [cmd, sub, arg1, arg2] = positional;
 
@@ -109,16 +109,18 @@ async function main() {
   if (cmd === 'serve') {
     const port = flags.port ? Number(flags.port) : 4173;
     const host = typeof flags.host === 'string' ? flags.host : '127.0.0.1';
-    const opts = { host, port };
-    if (typeof flags['catalog-dir'] === 'string') opts.catalogDir = path.resolve(flags['catalog-dir']);
-    const srv = await startCatalogServer(opts);
+    const srv = await startCatalogServer({
+      host,
+      port,
+      ...(typeof flags['catalog-dir'] === 'string' ? { catalogDir: path.resolve(flags['catalog-dir']) } : {}),
+    });
     process.stdout.write(
       `${JSON.stringify({ ok: true, listening: srv.baseUrl, wellKnown: srv.wellKnownUrl }, null, 2)}\n`,
     );
     return;
   }
 
-  let res;
+  let res: any;
   if (cmd === 'catalog' && (sub === 'discover' || !sub)) {
     res = await runCliAction('catalog.discover', {});
   } else if (cmd === 'search') {
@@ -260,7 +262,7 @@ async function main() {
       typeof flags['json-input'] === 'string'
         ? parseJsonFlag(flags['json-input'], 'json-input')
         : (() => {
-            const file = flags.file || arg1;
+            const file = typeof flags.file === 'string' ? flags.file : arg1;
             if (!file) throw new Error('Missing --file <descriptor.json> or --json-input');
             return JSON.parse(fs.readFileSync(path.resolve(file), 'utf8'));
           })();
@@ -330,6 +332,6 @@ async function main() {
 }
 
 main().catch((err) => {
-  process.stderr.write(`${JSON.stringify({ ok: false, error: err.message })}\n`);
+  process.stderr.write(`${JSON.stringify({ ok: false, error: err instanceof Error ? err.message : String(err) })}\n`);
   process.exit(1);
 });
