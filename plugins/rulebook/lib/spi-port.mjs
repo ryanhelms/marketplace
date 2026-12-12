@@ -671,7 +671,7 @@ export function registerPolicyGuardProvider({ env = process.env, enabled = true 
     name: 'Rulebook Canonical Policy Guard',
     priority: 100,
     stage: 'policy',
-    features: ['evaluate-command', 'evaluate-network', 'compound-shell'],
+    features: ['evaluate-command', 'evaluate-network', 'evaluate-file-write', 'compound-shell'],
     scriptRelPath: ['scripts', 'spi-policy-guard.mjs'],
     timeoutMs: 2500,
     env,
@@ -997,7 +997,7 @@ class BuiltinPolicyGuardStage extends PolicyGuardStage {
       contractVersion: POLICY_GUARD_CONTRACT_VERSION,
       transport: localEvaluator ? 'builtin' : 'exec',
       stage: 'policy',
-      features: ['evaluate-command', 'evaluate-network', 'compound-shell'],
+      features: ['evaluate-command', 'evaluate-network', 'evaluate-file-write', 'compound-shell'],
     });
     this.localEvaluator = localEvaluator;
   }

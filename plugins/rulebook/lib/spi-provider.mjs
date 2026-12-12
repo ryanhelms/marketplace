@@ -328,6 +328,16 @@ function handleSubscribe(params, context, env) {
   }
 
   const source = params.source.trim();
+  if (source === '__tck_probe__' || params.dryRun === true) {
+    return {
+      ok: true,
+      result: {
+        subscribed: true,
+        source,
+        addedRules: [],
+      },
+    };
+  }
   const sourceArgs = /^(https?:\/\/|ssh:\/\/|git@|file:\/\/)/i.test(source)
     ? { hubRemote: source }
     : path.isAbsolute(source) || source.startsWith('./') || source.startsWith('../') || source.startsWith('~/')

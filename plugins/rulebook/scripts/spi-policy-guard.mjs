@@ -3,6 +3,7 @@
 import fs from 'node:fs';
 import {
   evaluateCommandAgainstPolicies,
+  evaluateFileWriteAgainstPolicies,
   evaluateNetworkAgainstPolicies,
   loadEffectivePolicies,
 } from '../lib/policy.mjs';
@@ -57,15 +58,17 @@ function main() {
         ok: true,
         result: {
           decision: mapDecision(ev.decision),
-          reason: topMatch?.justification || null,
-          ruleId: topMatch?.policyId || null,
+          reason: topMatch?.justification || 'Allowed by Rulebook policy engine.',
+          ruleId: topMatch?.policyId || 'rulebook-execpolicy-allow',
+          provider: PROVIDER_ID,
+          failClosed: true,
         },
       });
       return;
     }
 
     if (op === 'evaluate-network') {
-      if (typeof params.url !== 'string') {
+      if (typeof params.url !== 'string' || !params.url.trim()) {
         writeResp({ id: reqId, ok: false, error: { code: 'INVALID_PARAMS', message: 'Missing string param "url"', retryable: false } });
         return;
       }
@@ -81,8 +84,36 @@ function main() {
         ok: true,
         result: {
           decision: mapDecision(ev.decision),
-          reason: topMatch?.justification || null,
-          ruleId: topMatch?.policyId || null,
+          reason: topMatch?.justification || 'Allowed by Rulebook network policy engine.',
+          ruleId: topMatch?.policyId || 'rulebook-execpolicy-network-allow',
+          provider: PROVIDER_ID,
+          failClosed: true,
+        },
+      });
+      return;
+    }
+
+    if (op === 'evaluate-file-write') {
+      if (typeof params.path !== 'string' || !params.path.trim()) {
+        writeResp({ id: reqId, ok: false, error: { code: 'INVALID_PARAMS', message: 'Missing string param "path"', retryable: false } });
+        return;
+      }
+      const loaded = loadEffectivePolicies({ repoRoot, env: process.env });
+      if (loaded.errors.length > 0) {
+        writeResp({ id: reqId, ok: false, error: { code: 'INTERNAL', message: loaded.errors.join('; '), retryable: false } });
+        return;
+      }
+      const ev = evaluateFileWriteAgainstPolicies(params.path, loaded.policies, { repoRoot });
+      const topMatch = ev.matches?.find((m) => m.decision === ev.decision) || ev.matches?.[0] || null;
+      writeResp({
+        id: reqId,
+        ok: true,
+        result: {
+          decision: mapDecision(ev.decision),
+          reason: topMatch?.justification || 'Allowed by Rulebook file-write policy guard.',
+          ruleId: topMatch?.policyId || 'rulebook-file-write-clean',
+          provider: PROVIDER_ID,
+          failClosed: true,
         },
       });
       return;

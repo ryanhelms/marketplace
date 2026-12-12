@@ -9,7 +9,7 @@
       "id": "rulebook-execpolicy",
       "priority": 100,
       "stage": "policy",
-      "features": ["evaluate-command", "evaluate-network", "compound-shell"],
+      "features": ["evaluate-command", "evaluate-network", "evaluate-file-write", "compound-shell"],
       "transports": ["exec"]
     },
     {

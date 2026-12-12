@@ -455,8 +455,14 @@ export function validatePolicyDocument(doc, sourceLabel = '<policy>') {
       if (!Array.isArray(r.paths) || r.paths.length === 0) {
         errors.push(`${label}: host_executable rule requires non-empty "paths" array`);
       }
+    } else if (r.kind === 'file_write') {
+      if (!Array.isArray(r.paths) || r.paths.length === 0 || r.paths.some((p) => typeof p !== 'string' || !p.trim())) {
+        errors.push(`${label}: file_write rule requires non-empty string[] "paths"`);
+      }
+      const dec = normalizeDecision(r.decision);
+      if (!dec) errors.push(`${label}: invalid file_write decision "${r.decision}"`);
     } else {
-      errors.push(`${label}: unknown rule kind "${r.kind}" (expected command | network | host_executable)`);
+      errors.push(`${label}: unknown rule kind "${r.kind}" (expected command | network | host_executable | file_write)`);
     }
   }
 
@@ -550,6 +556,137 @@ export function evaluateNetworkAgainstPolicies(urlOrHost, policies = []) {
     decision: decision || 'default',
     host,
     protocol,
+    matches: matched,
+  };
+}
+
+function normalizePosixPath(rawPath) {
+  return String(rawPath || '').trim().replace(/\\/g, '/').replace(/\/+/g, '/');
+}
+
+function fileWritePatternMatches(pattern, normalizedTarget) {
+  const pat = normalizePosixPath(pattern).replace(/^\.\//, '').toLowerCase();
+  const target = normalizedTarget.replace(/^\.\//, '').toLowerCase();
+  if (!pat || !target) return false;
+  if (pat === '*' || pat === '**') return true;
+  if (pat.endsWith('/**')) {
+    const prefix = pat.slice(0, -3);
+    return target === prefix || target.startsWith(`${prefix}/`);
+  }
+  const escaped = pat
+    .replace(/[.+^${}()|[\]\\]/g, '\\$&')
+    .replace(/\*\*/g, '.*')
+    .replace(/\*/g, '[^/]*');
+  return new RegExp(`^${escaped}$`).test(target) || new RegExp(`(?:^|/)${escaped}$`).test(target);
+}
+
+const SENSITIVE_WRITE_BASENAMES = new Set([
+  '.netrc',
+  '.npmrc',
+  '.pypirc',
+  '.env',
+  'credentials.json',
+  'authorized_keys',
+  'id_rsa',
+  'id_ed25519',
+  'id_ecdsa',
+  'id_dsa',
+]);
+
+export function evaluateFileWriteAgainstPolicies(targetPath, policies = [], { repoRoot = null } = {}) {
+  const normalized = normalizePosixPath(targetPath);
+  const lower = normalized.toLowerCase();
+  const base = path.posix.basename(lower);
+  const ext = path.posix.extname(base);
+
+  let decision = null;
+  const matched = [];
+  const recordMatch = (matchEntry) => {
+    matched.push(matchEntry);
+    if (!decision || DECISION_RANK[matchEntry.decision] > DECISION_RANK[decision]) {
+      decision = matchEntry.decision;
+    }
+  };
+
+  for (const pol of policies) {
+    for (const rule of pol.rules || []) {
+      if (rule.kind !== 'file_write') continue;
+      if (!(rule.paths || []).some((p) => fileWritePatternMatches(p, normalized))) continue;
+      const ruleDec = normalizeDecision(rule.decision) || 'prompt';
+      recordMatch({
+        policyId: pol.id,
+        sourcePath: pol.sourcePath || null,
+        decision: ruleDec,
+        path: normalized,
+        justification: rule.justification || `Matched rulebook file_write policy "${pol.id}".`,
+      });
+    }
+  }
+
+  if (
+    lower.includes('/.ssh/') ||
+    lower.startsWith('.ssh/') ||
+    lower.includes('/.aws/credentials') ||
+    lower.startsWith('.aws/credentials') ||
+    lower.includes('/.git/hooks/') ||
+    lower.startsWith('.git/hooks/') ||
+    lower === '.git/config' ||
+    lower.endsWith('/.git/config') ||
+    SENSITIVE_WRITE_BASENAMES.has(base) ||
+    base.startsWith('.env.') ||
+    ext === '.pem' ||
+    ext === '.key' ||
+    ext === '.p12' ||
+    ext === '.pfx'
+  ) {
+    recordMatch({
+      policyId: 'rulebook-sensitive-file-write',
+      sourcePath: null,
+      decision: 'forbidden',
+      path: normalized,
+      justification: `Writing to sensitive credential/hook file "${base || normalized}" is blocked by Rulebook policy guard.`,
+    });
+  }
+
+  const relFromRepo = repoRoot && path.isAbsolute(normalized)
+    ? normalizePosixPath(path.relative(repoRoot, normalized))
+    : normalized.replace(/^\.\//, '');
+  const isGeneratedProjection =
+    relFromRepo === 'AGENTS.md' ||
+    relFromRepo === 'CLAUDE.md' ||
+    relFromRepo === 'GEMINI.md' ||
+    relFromRepo.startsWith('.claude/rules/') ||
+    relFromRepo.startsWith('.agents/rules/') ||
+    relFromRepo.startsWith('.agent/rules/') ||
+    relFromRepo.startsWith('.gemini/rules/') ||
+    relFromRepo.startsWith('.codex/rules/');
+  const hasCanonicalRules = Boolean(repoRoot && fs.existsSync(path.join(repoRoot, '.rules')));
+
+  if (isGeneratedProjection && hasCanonicalRules) {
+    recordMatch({
+      policyId: 'rulebook-generated-projection-guard',
+      sourcePath: null,
+      decision: 'prompt',
+      path: relFromRepo,
+      justification: `Target "${relFromRepo}" is a generated Rulebook projection; edit canonical .rules/ and run rulebook sync instead.`,
+    });
+  }
+
+  if (matched.length === 0) {
+    matched.push({
+      policyId: 'rulebook-file-write-clean',
+      sourcePath: null,
+      decision: 'allow',
+      path: normalized,
+      justification: 'File write target complies with canonical Rulebook policies.',
+    });
+    decision = 'allow';
+  }
+
+  return {
+    matched: true,
+    decision: decision || 'allow',
+    path: normalized,
     matches: matched,
   };
 }

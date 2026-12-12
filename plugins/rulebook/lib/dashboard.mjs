@@ -33,6 +33,7 @@ import { applyOptimizations, optimizeAll } from './optimizer.mjs';
 import { loadCanonicalPolicies } from './policy.mjs';
 import { loadMachineRegistry } from './registry.mjs';
 import { detectActiveHarnesses } from './spi-port.mjs';
+import { computeSnapshotRevision, createRulebookWatchBus } from './watcher.mjs';
 
 const PLUGIN_ROOT = path.resolve(fileURLToPath(new URL('..', import.meta.url)));
 export const RULEBOOK_DASHBOARD_URI = 'ui://rulebook/dashboard.html';
@@ -750,7 +751,7 @@ export function buildRulebookDashboardSnapshot({
     };
   }
 
-  return {
+  const baseSnapshot = {
     ok: true,
     generatedAt,
     initialView: {
@@ -778,6 +779,10 @@ export function buildRulebookDashboardSnapshot({
       nodes,
       edges,
     },
+  };
+  return {
+    ...baseSnapshot,
+    revision: computeSnapshotRevision(baseSnapshot),
   };
 }
 
@@ -812,9 +817,68 @@ function tryOpenSystemBrowser(url) {
   execFile(cmd, args, () => {});
 }
 
+/** @type {Map<string, { bus: ReturnType<typeof createRulebookWatchBus>, activeWaiters: number, idleTimer: ReturnType<typeof setTimeout> | null }>} */
+const MCP_WATCH_BUS_POOL = new Map();
+
+/**
+ * Wait for a live Rulebook filesystem mutation inside an MCP session (powers the SEP-1865 MCP App
+ * live-update loop without needing external `connectDomains` or polling disk).
+ *
+ * @param {{
+ *   defaultCwd?: string,
+ *   sinceRevision?: string | null,
+ *   timeoutMs?: number,
+ *   debounceMs?: number,
+ *   env?: NodeJS.ProcessEnv,
+ * }} [options]
+ */
+export async function watchRulebookDashboardChanges({
+  defaultCwd = process.cwd(),
+  sinceRevision = null,
+  timeoutMs = 25000,
+  debounceMs = 150,
+  env = process.env,
+} = {}) {
+  const poolKey = `${path.resolve(defaultCwd)}::${resolveGlobalHome(env)}`;
+  let entry = MCP_WATCH_BUS_POOL.get(poolKey);
+  if (!entry) {
+    const bus = createRulebookWatchBus({
+      buildSnapshot: () => buildRulebookDashboardSnapshot({ defaultCwd, env }),
+      defaultCwd,
+      debounceMs,
+      env,
+    });
+    entry = { bus, activeWaiters: 0, idleTimer: null };
+    MCP_WATCH_BUS_POOL.set(poolKey, entry);
+  }
+  if (entry.idleTimer !== null) {
+    clearTimeout(entry.idleTimer);
+    entry.idleTimer = null;
+  }
+  entry.activeWaiters += 1;
+  try {
+    return await entry.bus.waitForChange({ sinceRevision, timeoutMs });
+  } finally {
+    entry.activeWaiters = Math.max(0, entry.activeWaiters - 1);
+    if (entry.activeWaiters === 0) {
+      const idleMs = Math.min(15000, Math.max(400, Number(timeoutMs) || 15000));
+      const timer = setTimeout(() => {
+        const cur = MCP_WATCH_BUS_POOL.get(poolKey);
+        if (cur && cur.activeWaiters === 0) {
+          cur.bus.close();
+          MCP_WATCH_BUS_POOL.delete(poolKey);
+        }
+      }, idleMs);
+      if (typeof timer.unref === 'function') timer.unref();
+      entry.idleTimer = timer;
+    }
+  }
+}
+
 /**
  * Start a lightweight zero-dependency local HTTP dashboard server (`http://127.0.0.1:<port>`)
- * so Claude Code, Codex, and terminal users can open and interact with the exact same Rulebook Dashboard.
+ * with live Server-Sent Events (`GET /api/events`) so Claude Code, Codex, and terminal users
+ * see real-time UI updates whenever any Rulebook file changes on disk.
  *
  * @param {{
  *   port?: number,
@@ -823,6 +887,7 @@ function tryOpenSystemBrowser(url) {
  *   openBrowser?: boolean,
  *   initialTab?: 'network' | 'hubs' | 'rules' | 'workspaces',
  *   focusHub?: string | null,
+ *   debounceMs?: number,
  *   env?: NodeJS.ProcessEnv,
  * }} [options]
  * @returns {Promise<{ ok: true, url: string, port: number, close: () => Promise<void> }>}
@@ -834,9 +899,18 @@ export function startDashboardServer({
   openBrowser = true,
   initialTab = 'network',
   focusHub = null,
+  debounceMs = 150,
   env = process.env,
 } = {}) {
   const activeRepo = resolveRepoRoot(defaultCwd);
+  const watchBus = createRulebookWatchBus({
+    buildSnapshot: () => buildRulebookDashboardSnapshot({ defaultCwd, initialTab, focusHub, env }),
+    defaultCwd,
+    debounceMs,
+    env,
+  });
+  /** @type {Set<import('node:http').ServerResponse>} */
+  const sseClients = new Set();
 
   const server = http.createServer(async (req, res) => {
     const reqUrl = new URL(req.url || '/', `http://${host}`);
@@ -846,6 +920,58 @@ export function startDashboardServer({
       res.setHeader('content-type', 'text/html; charset=utf-8');
       res.setHeader('cache-control', 'no-store');
       res.end(html);
+      return;
+    }
+
+    if (req.method === 'GET' && reqUrl.pathname === '/api/events') {
+      res.writeHead(200, {
+        'content-type': 'text/event-stream; charset=utf-8',
+        'cache-control': 'no-cache, no-transform',
+        connection: 'keep-alive',
+        'x-accel-buffering': 'no',
+      });
+      if (typeof res.flushHeaders === 'function') res.flushHeaders();
+      sseClients.add(res);
+
+      const currentSnap = buildRulebookDashboardSnapshot({ defaultCwd, initialTab, focusHub, env });
+      const sinceRev = reqUrl.searchParams.get('since') || String(req.headers['last-event-id'] || '') || null;
+      res.write('retry: 1500\n');
+      res.write(
+        `id: ${currentSnap.revision}\nevent: ready\ndata: ${JSON.stringify({
+          revision: currentSnap.revision,
+          watchedDirs: watchBus.getWatchedDirCount(),
+        })}\n\n`,
+      );
+      if (sinceRev && sinceRev !== currentSnap.revision) {
+        res.write(
+          `id: ${currentSnap.revision}\nevent: snapshot\ndata: ${JSON.stringify({
+            revision: currentSnap.revision,
+            changedFile: 'rulebook',
+            changedScope: 'reconnect',
+            snapshot: currentSnap,
+          })}\n\n`,
+        );
+      }
+
+      const unsub = watchBus.subscribe((payload) => {
+        if (res.writableEnded || res.destroyed) return;
+        res.write(`id: ${payload.revision}\nevent: snapshot\ndata: ${JSON.stringify(payload)}\n\n`);
+      });
+
+      const heartbeat = setInterval(() => {
+        if (!res.writableEnded && !res.destroyed) {
+          res.write(': heartbeat\n\n');
+        }
+      }, 15000);
+      if (typeof heartbeat.unref === 'function') heartbeat.unref();
+
+      const cleanupClient = () => {
+        clearInterval(heartbeat);
+        unsub();
+        sseClients.delete(res);
+      };
+      req.once('close', cleanupClient);
+      res.once('close', cleanupClient);
       return;
     }
 
@@ -887,6 +1013,7 @@ export function startDashboardServer({
         };
       }
 
+      watchBus.notifyManualMutation(body.action || 'action');
       const snapshot = buildRulebookDashboardSnapshot({ defaultCwd, initialTab, focusHub, env });
       res.setHeader('content-type', 'application/json; charset=utf-8');
       res.end(JSON.stringify({ ...actionResult, snapshot }));
@@ -910,7 +1037,19 @@ export function startDashboardServer({
         ok: true,
         url,
         port: boundPort,
-        close: () => new Promise((done) => server.close(() => done())),
+        close: () =>
+          new Promise((done) => {
+            watchBus.close();
+            for (const client of sseClients) {
+              try {
+                client.end();
+              } catch {
+                // ignore
+              }
+            }
+            sseClients.clear();
+            server.close(() => done());
+          }),
       });
     });
   });

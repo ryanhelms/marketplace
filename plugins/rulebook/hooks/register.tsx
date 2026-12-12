@@ -147,6 +147,28 @@ export const register: Register = on => {
     next.called ? next(e) : { deny: `${$.plugin.name}: executable policy check failed, so the command was refused.` },
   )
 
+  // Auto-refresh the Rulebook pane whenever Write or Edit mutates any UI-affecting Rulebook file
+  const isRulebookUiPath = (filePath: string): boolean =>
+    /(?:^|[\\/])(?:\.rules|rules|packs|policies)(?:[\\/]|$)|rulebook-hub\.json$|(?:AGENTS|CLAUDE|GEMINI)\.md$|\.config[\\/]rulebook[\\/]/.test(
+      filePath,
+    )
+
+  on('tool.call', { tool: 'Write' }, async ($, e, next) => {
+    const result = await next(e)
+    if (isRulebookUiPath(e.file_path)) {
+      await refreshNetwork($).catch(() => undefined)
+    }
+    return result
+  }).catch(($, e, next) => next(e))
+
+  on('tool.call', { tool: 'Edit' }, async ($, e, next) => {
+    const result = await next(e)
+    if (isRulebookUiPath(e.file_path)) {
+      await refreshNetwork($).catch(() => undefined)
+    }
+    return result
+  }).catch(($, e, next) => next(e))
+
   // AbovePrompt band: shown only while safe quick wins are ready to apply
   on('ui.render', { component: 'AbovePrompt' }, async ($, e, next) => {
     const st = await readPaneState($)

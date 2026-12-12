@@ -57,6 +57,7 @@ import {
   formatDashboardSummaryText,
   loadDashboardHtml,
   startDashboardServer,
+  watchRulebookDashboardChanges,
 } from './dashboard.mjs';
 import { recordWorkspace } from './registry.mjs';
 import {
@@ -1718,6 +1719,48 @@ function buildToolDefinitions(defaultCwd = process.cwd(), env = process.env) {
             ...snap,
             ...(dashboardUrl ? { dashboardUrl } : {}),
           },
+        };
+      },
+    },
+    {
+      name: 'rulebook_dashboard_watch',
+      title: 'Watch Rulebook Dashboard Changes',
+      _meta: {
+        ui: {
+          visibility: ['app'],
+        },
+      },
+      description:
+        'App-only SEP-1865 live file-watch endpoint for the Rulebook Network Dashboard. Blocks on OS fs.watch (zero disk polling) until any Rulebook config, hub, pack, rule, policy, or projection file changes (or timeout_ms elapses), then returns the updated snapshot and revision.',
+      inputSchema: {
+        type: 'object',
+        additionalProperties: false,
+        properties: {
+          since_revision: {
+            type: 'string',
+            description: 'Last snapshot revision held by the Studio UI (e.g. "rev-a1b2c3d4e5f6").',
+          },
+          timeout_ms: {
+            type: 'integer',
+            minimum: 50,
+            maximum: 55000,
+            description: 'Maximum milliseconds to wait for an OS file-change event before returning changed:false (default 25000).',
+          },
+        },
+      },
+      handler: async (a) => {
+        const watched = await watchRulebookDashboardChanges({
+          defaultCwd,
+          sinceRevision: a.since_revision ?? null,
+          timeoutMs: a.timeout_ms ?? 25000,
+          env,
+        });
+        return {
+          __mcpStructured: true,
+          text: watched.changed
+            ? `Rulebook dashboard updated (${watched.revision}, file: ${watched.changedFile || 'rulebook'}).`
+            : `No changes (${watched.revision}).`,
+          structuredContent: watched,
         };
       },
     },
