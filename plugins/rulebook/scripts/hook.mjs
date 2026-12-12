@@ -9,6 +9,7 @@ import { absorbHarnessChanges } from '../lib/adopt.mjs';
 import { classifyHarnessFile } from '../lib/adapters.mjs';
 import { bootstrapRulebook } from '../lib/bootstrap.mjs';
 import { resolveHarnessHomes, resolveRepoRoot } from '../lib/config.mjs';
+import { evaluateLifecycleNudge, isGitRuleRelevantCommand } from '../lib/nudges.mjs';
 import {
   evaluateCommandAgainstPolicies,
   evaluateNetworkAgainstPolicies,
@@ -130,28 +131,61 @@ function main({ event, harness }) {
 
   if (event === 'session-start') {
     if (process.env.RULEBOOK_NO_AUTO_BOOTSTRAP === '1') return;
+    const isGit = fs.existsSync(path.join(repoRoot, '.git'));
     const res = bootstrapRulebook({
       scope: 'both',
-      repoRoot: fs.existsSync(path.join(repoRoot, '.git')) ? repoRoot : null,
+      repoRoot: isGit ? repoRoot : null,
       auto: true,
     });
-    if (res.notification) emitContext(harness, 'SessionStart', res.notification);
+    const nudge = evaluateLifecycleNudge({
+      point: 'session-start',
+      repoRoot: isGit ? repoRoot : null,
+    });
+    const messages = [res.notification, nudge.shouldNudge ? nudge.text : null].filter(Boolean);
+    if (messages.length > 0) emitContext(harness, 'SessionStart', messages.join('\n'));
     return;
   }
 
   if (event === 'post-tool') {
+    const toolName = String(payload.tool_name || payload.tool || '').toLowerCase();
     const input = payload.tool_input || payload.input || {};
+    const cmd = input.command || input.CommandLine || null;
+
+    if (cmd && (toolName === '' || toolName.includes('bash') || toolName.includes('command') || toolName.includes('shell'))) {
+      if (!isGitRuleRelevantCommand(String(cmd))) return;
+      const gitNudge = evaluateLifecycleNudge({
+        point: 'post-git-command',
+        repoRoot,
+        command: String(cmd),
+      });
+      if (gitNudge.shouldNudge && gitNudge.text) {
+        emitContext(harness, 'PostToolUse', gitNudge.text);
+      }
+      return;
+    }
+
     const target = input.file_path || input.Path || input.path || input.TargetFile || null;
     if (!target || typeof target !== 'string') return;
     const homes = resolveHarnessHomes();
     const info = classifyHarnessFile(target, { repoRoot, harnessHomes: homes });
-    if (!info) return;
-    const res = absorbHarnessChanges({
-      scope: info.scope,
-      repoRoot: info.scope === 'project' ? repoRoot : null,
-      targetFiles: [target],
+    const messages = [];
+    if (info) {
+      const res = absorbHarnessChanges({
+        scope: info.scope,
+        repoRoot: info.scope === 'project' ? repoRoot : null,
+        targetFiles: [target],
+      });
+      if (res.notification) messages.push(res.notification);
+    }
+    const editNudge = evaluateLifecycleNudge({
+      point: 'post-edit',
+      repoRoot,
+      editedFile: target,
     });
-    if (res.notification) emitContext(harness, 'PostToolUse', res.notification);
+    if (editNudge.shouldNudge && editNudge.text) {
+      messages.push(editNudge.text);
+    }
+    if (messages.length > 0) emitContext(harness, 'PostToolUse', messages.join('\n'));
     return;
   }
 

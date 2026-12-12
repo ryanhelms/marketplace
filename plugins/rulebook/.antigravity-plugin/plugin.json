@@ -2,13 +2,21 @@
   "$schema": "https://antigravity.google/schemas/v1/plugin.json",
   "name": "rulebook",
   "displayName": "Rulebook",
-  "version": "0.6.0",
-  "description": "Canonical cross-harness rules manager (project, global, and optional centralized hub repositories) for Claude Code, OpenAI Codex, and Google Antigravity with bundled per-provider reference docs and MCP tools.",
+  "version": "0.7.0",
+  "description": "Canonical cross-harness rules, executable policies, cloneless multi-provider hubs, optimization wizard, and interactive Network Dashboard.",
+  "logo": "assets/logo.svg",
+  "suggestedPrompts": [
+    "Show me the rulebook dashboard",
+    "Optimize my Rulebook installation, hubs, rules, and policies",
+    "Audit my repository rules for Claude Code, Codex, and Antigravity budgets and traps",
+    "Create a new scoped rule in .rules/ and sync all harness projections"
+  ],
   "author": {
-    "name": "ryanhelms"
+    "name": "Ryan Helms",
+    "url": "https://helms.ai"
   },
+  "homepage": "https://rulebook.helms.ai",
   "repository": "https://github.com/ryanhelms/rulebook",
-  "homepage": "https://github.com/ryanhelms/rulebook",
   "license": "MIT",
   "keywords": [
     "rules",
@@ -16,11 +24,7 @@
     "claude",
     "codex",
     "antigravity",
+    "mcp-apps",
     "cross-harness"
-  ],
-  "suggestedPrompts": [
-    "Initialize canonical cross-harness rules in this repository",
-    "Audit my repository rules for Claude Code, Codex, and Antigravity budgets and traps",
-    "Create a new scoped rule in .rules/ and sync all harness projections"
   ]
 }

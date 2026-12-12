@@ -36,7 +36,7 @@
     {
       "name": "rulebook",
       "source": "./plugins/rulebook",
-      "description": "Canonical cross-harness rules manager for Claude Code, OpenAI Codex, and Google Antigravity. Supports project (.rules/) and global (~/.config/rulebook/) installations, optional centralized rulebook hub repositories with pack subscriptions and auto-commit storage, zero-double-loading native projections, and bundled per-provider rules and plugin reference docs served via MCP."
+      "description": "Canonical cross-harness rules, executable security policies, cloneless multi-provider hubs, optimization wizard, and interactive Network Studio."
     },
     {
       "name": "plugin-forge",

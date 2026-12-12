@@ -42,6 +42,7 @@ import { VALID_HARNESSES, parseFrontmatter, serializeFrontmatter } from './front
 import { initGlobal, planGlobalProjections, syncGlobal } from './global.mjs';
 import { fromCommaGlobs } from './globs.mjs';
 import { detectActiveHarnesses, writeDiscoverySuppression } from './spi-port.mjs';
+import { recordWorkspace } from './registry.mjs';
 import {
   POLICY_GENERATED_PREFIX,
   loadCanonicalPolicies,
@@ -639,6 +640,7 @@ export function adoptScope({
       { env },
     );
     syncResult = applySync(root, { check: false, force: filesToBackup.length > 0 });
+    recordWorkspace(root, { env });
   }
 
   const changedCount = plannedRules.length + adoptedPolicies.length;

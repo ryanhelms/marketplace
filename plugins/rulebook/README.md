@@ -32,6 +32,7 @@ Because no harness auto-scans `.rules/` or `~/.config/rulebook/rules/`, rulebook
 Rulebook works standalone per project without any hub. For teams or multi-repo personal setups, compose rules across **1-to-many hubs** and **hub-to-hub inheritance chains** (e.g., `org-base` -> `plugins-hub` / `plugin-sites-hub` -> repo local overrides):
 
 - **Hub repositories (`rulebook-hub.json` v2)** scaffold `rules/{global,stacks,workflows}/`, composable `packs/*.json` (supporting intra-hub `extends` and cross-hub `"<parent-hub>:<pack>"`), optional `extends` (parent hubs with transitive git remote auto-resolution), optional `requiredPacks` (always included whenever the hub is used), and an auto-maintained `README.md` catalog.
+- **Cloneless multi-provider streaming (`lib/transports/`)**: browse, subscribe, sync, and publish rules + executable policies (`policies/*.json`) directly in memory **without `git clone`** across **GitHub** (`github:owner/repo`), **GitHub Gists** (`gist:<id>`), **GitLab** (`gitlab:group/repo`), **OpenSSH** (`ssh://host/path`), **Google Drive** (`gdrive:<id>` or shared link), **AWS S3** (`s3://bucket/key`), **Cloudflare R2** (`r2://bucket/key`), and **HTTPS** static archives/manifests (`rulebook hub transports`).
 - **1-to-many subscriptions (`hubs: [...]`)** work in both project (`.rules/config.json` v3) and global (`~/.config/rulebook/config.json` v3) scopes. `hub_subscribe` upserts by hub name (preserving existing hubs), with ordering (`before` / `after` / `position` / `reorder`) and clean `unsubscribe`.
 - **Origin-namespaced materialization & diamond deduplication**: pulled rules materialize under `.rules/hub/<origin-hub>/<relPath>` with SHA-256 locking and topological `resolvedOrder` in `hub-lock.json` v2 — keeping committed `.rules/config.json` portable and offline `.rules/sync.mjs` deterministic.
 - **Layer precedence & strict policy locks**: `parent hub < child hub < later subscribed hub < repo local`. Generic filenames across hubs (like `global/core.md`) coexist cleanly unless rules share an explicit frontmatter `id:` or declare `overrides: "<hub>/<rel>"`. Base rules marked `locked: true` cannot be excluded or overridden downstream.
@@ -69,6 +70,9 @@ Clone this repository (or copy `plugins/rulebook` from `ryanhelms/marketplace`) 
 - **`rulebook-manage`** — Create, update, override hub rules, re-scope, or delete canonical rules grounded in provider docs and auto-sync projections.
 - **`rulebook-sync`** — Compile projections (project or global), check drift (`--check`), pull hub updates, prune stale files, and inspect budgets.
 - **`rulebook-audit`** — Static lint/budget/hub-freshness/hazard audit + semantic contradiction/bloat review.
+- **`rulebook-optimize`** — Interactive wizard & automated optimizer across rules, storage, machine-tracked hubs, and executable policies (with backup-first Quick Wins and semantic polish).
+- **`rulebook-dashboard`** — Open the interactive **Rulebook Network Dashboard** (`rulebook_open_dashboard` SEP-1865 MCP App side-pane / global view in Antigravity, `/rulebook` Mod pane in Claude Code, or `node scripts/rulebook.mjs dashboard` in any browser) visualizing your entire network of hubs, packs, inheritance chains, rules, policies, workspaces, and harness projections.
+- **`rulebook-curator` (Agent)** — Specialist subagent (`agents/rulebook-curator.md` + `claude-agents/rulebook-curator.md`) for auditing, optimizing, and synchronizing Rulebook hubs and rules.
 - **`rulebook-migrate`** — Preview and import existing `AGENTS.md`, `CLAUDE.md`, `GEMINI.md`, `.claude/rules/`, `.agents/rules/`, and `.cursor/rules/` into `.rules/` (leaving `.codex/rules/*.rules` untouched).
 - **`rulebook-hub`** — Initialize a centralized rulebook hub in a user-selected repo, register/browse hubs & packs, store/promote rules (with auto-commit), subscribe projects or global scope, and pull updates.
 
@@ -77,11 +81,12 @@ Clone this repository (or copy `plugins/rulebook` from `ryanhelms/marketplace`) 
 Zero external dependencies, launched over stdio (`node scripts/rulebook.mjs mcp`):
 
 - **Resources (`16`)**: `rulebook://docs/index` and `rulebook://docs/{claude,codex,antigravity}/<topic>` backed by `references/`.
-- **27 MCP Tools**:
+- **33 MCP Tools**:
   - **Reference tools**: `docs_list`, `docs_read`, `docs_search`, `docs_matrix`.
   - **Rule, provenance, bootstrap & migration tools** (project + global scopes): `rules_status`, `rules_init`, `rules_list`, `rules_read`, `rules_upsert`, `rules_remove`, `rules_sync`, `rules_audit`, `rules_explain`, `rules_migrate`, `rules_migrate_config`, `rules_bootstrap`, `rules_adopt`, `rules_absorb`, `rules_restore`.
-  - **Policy tools**: `policies_list`, `policies_upsert`, `policies_remove`, `policies_evaluate`.
+  - **Policy tools**: `policy_manage`.
   - **Multi-hub & inheritance tools**: `hub_init`, `hub_extend`, `hub_register`, `hub_browse`, `hub_store`, `hub_subscribe`, `hub_sync`.
+  - **Optimization & wizard tools**: `optimize`, `optimize_rules`, `optimize_rule_storage`, `optimize_hubs`, `optimize_policies`, `optimize_apply`.
 
 ## CLI Usage
 
@@ -100,6 +105,9 @@ node scripts/rulebook.mjs explain
 node scripts/rulebook.mjs config migrate --apply
 node scripts/rulebook.mjs sync --check
 node scripts/rulebook.mjs audit
+node scripts/rulebook.mjs optimize
+node scripts/rulebook.mjs optimize --directory ~/GitHub/my-org
+node scripts/rulebook.mjs optimize apply --safe-only
 ```
 
 ## Development & Zero-Install Local Testing

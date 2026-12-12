@@ -15,6 +15,8 @@ export const HUB_SUBDIR_NAME = 'hub';
 export const POLICIES_SUBDIR_NAME = 'policies';
 export const BACKUPS_SUBDIR_NAME = '.backups';
 export const LAST_NOTICE_FILE_NAME = '.last-notice.json';
+export const REGISTRY_FILE_NAME = 'registry.json';
+export const NUDGE_STATE_FILE_NAME = '.nudge-state.json';
 export const CONFIG_VERSION = 3;
 export const HUB_LOCK_VERSION = 2;
 
@@ -52,6 +54,7 @@ export const DEFAULT_AUTO_INIT = Object.freeze({
   global: true,
   project: true,
   autoAbsorb: true,
+  optimizeHints: true,
   excludePaths: [],
   allowedOrgs: [],
 });
@@ -186,7 +189,8 @@ export function isInitialized(repoRoot) {
 export function resolveGlobalHome(env = process.env) {
   if (env.RULEBOOK_HOME) return path.resolve(env.RULEBOOK_HOME);
   if (env.XDG_CONFIG_HOME) return path.join(path.resolve(env.XDG_CONFIG_HOME), 'rulebook');
-  return path.join(os.homedir(), '.config', 'rulebook');
+  const home = env.HOME || env.USERPROFILE || os.homedir();
+  return path.join(path.resolve(home), '.config', 'rulebook');
 }
 
 export function globalConfigPath(env = process.env) {
@@ -219,6 +223,14 @@ export function globalBackupsDir(env = process.env) {
 
 export function globalLastNoticePath(env = process.env) {
   return path.join(resolveGlobalHome(env), 'last-notice.json');
+}
+
+export function globalRegistryPath(env = process.env) {
+  return path.join(resolveGlobalHome(env), REGISTRY_FILE_NAME);
+}
+
+export function globalNudgeStatePath(env = process.env) {
+  return path.join(resolveGlobalHome(env), NUDGE_STATE_FILE_NAME);
 }
 
 export function resolveHarnessHomes(env = process.env) {
@@ -258,6 +270,7 @@ export function normalizeHubSubscription(raw) {
   if (raw.remote) sub.remote = String(raw.remote);
   if (raw.path) sub.path = String(raw.path);
   if (raw.ref) sub.ref = String(raw.ref);
+  if (raw.transport) sub.transport = String(raw.transport);
   sub.packs = Array.isArray(raw.packs) ? [...new Set(raw.packs.map(String))] : [];
   sub.include = Array.isArray(raw.include)
     ? [...new Set(raw.include.map((p) => toPosix(String(p)).replace(/^rules\//, '')))]
@@ -456,6 +469,7 @@ export function normalizeGlobalConfig(raw = {}) {
     global: rawAuto.global !== false,
     project: rawAuto.project !== false,
     autoAbsorb: rawAuto.autoAbsorb !== false,
+    optimizeHints: rawAuto.optimizeHints !== false,
     excludePaths: Array.isArray(rawAuto.excludePaths) ? rawAuto.excludePaths.map(String) : [],
     allowedOrgs: Array.isArray(rawAuto.allowedOrgs) ? rawAuto.allowedOrgs.map(String) : [],
   };

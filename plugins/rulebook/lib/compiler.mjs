@@ -822,6 +822,7 @@ export function buildEmbeddedSyncScript(libDir) {
   const files = ['frontmatter.mjs', 'globs.mjs', 'config.mjs', 'adapters.mjs', 'policy.mjs', 'compiler.mjs'];
   const header = [
     '#!/usr/bin/env node',
+    `// rulebook-sync-version: ${PLUGIN_VERSION}`,
     '// Self-contained rulebook sync script (zero dependencies, Node 18+).',
     '// Usage: node .rules/sync.mjs [--check] [--force]',
     "import fs from 'node:fs';",
@@ -973,20 +974,25 @@ export function upsertRule(
   const relPath = normalizeRuleRelPath(name);
   const absPath = resolveInside(rulesDir(root), relPath);
 
+  const cleanPaths = Array.isArray(paths)
+    ? [...new Set(paths.map((p) => String(p).trim().replace(/^\.\//, '')).filter(Boolean))]
+    : [];
+  const cleanHarnesses = Array.isArray(harnesses) ? [...new Set(harnesses.map(String))] : [];
+
   const fmData = {};
   if (id !== undefined && id !== '') fmData.id = id;
   if (description !== undefined && description !== '') fmData.description = description;
   fmData.mode = mode;
-  if (Array.isArray(paths) && paths.length > 0) fmData.paths = paths;
-  if (Array.isArray(harnesses) && harnesses.length > 0) fmData.harnesses = harnesses;
+  if (cleanPaths.length > 0) fmData.paths = cleanPaths;
+  if (cleanHarnesses.length > 0) fmData.harnesses = cleanHarnesses;
   if (priority !== undefined && priority !== null) fmData.priority = priority;
   if (overrides !== undefined && overrides !== '') fmData.overrides = overrides;
   if (locked !== undefined) fmData.locked = Boolean(locked);
 
   const validation = validateRuleFrontmatter(fmData, `${RULES_DIR_NAME}/${relPath}`);
   const globErrors = [];
-  if (mode === 'glob' && Array.isArray(paths)) {
-    const analysis = analyzeClaudePaths(paths);
+  if (mode === 'glob' && cleanPaths.length > 0) {
+    const analysis = analyzeClaudePaths(cleanPaths);
     globErrors.push(...analysis.errors);
   }
   if (validation.errors.length > 0 || globErrors.length > 0) {
@@ -1002,7 +1008,7 @@ export function upsertRule(
     keyOrder: ['id', 'description', 'mode', 'paths', 'harnesses', 'priority', 'overrides', 'locked'],
     alwaysQuoteKeys: new Set(['description', 'paths', 'overrides']),
   });
-  const cleanBody = String(body ?? '').replace(/\r\n/g, '\n').trim();
+  const cleanBody = String(body ?? '').replace(/^\uFEFF/, '').replace(/\r\n/g, '\n').trim();
   const content = `${fm}\n${cleanBody}\n`;
 
   fs.mkdirSync(path.dirname(absPath), { recursive: true });
@@ -1014,6 +1020,7 @@ export function upsertRule(
     ok: syncResult ? syncResult.ok : true,
     action: existed ? 'updated' : 'created',
     relPath,
+    absPath,
     sourcePath: `${RULES_DIR_NAME}/${relPath}`,
     warnings: [...validation.warnings, ...(syncResult?.warnings ?? [])],
     errors: syncResult?.errors ?? [],

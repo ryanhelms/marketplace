@@ -21,16 +21,20 @@ import {
 import {
   configureHubInheritance,
   explainRules,
+  exportGlobalToHub,
   getRulebookStatus,
   initHub,
   listHubCatalog,
   listHubs,
+  listSupportedTransports,
   pullHubRules,
+  pushHub,
   readHubRule,
   registerHub,
   reorderHubSubscriptions,
   resolveHub,
   searchHubRules,
+  storeHubPolicy,
   storeHubRule,
   subscribeToHub,
   unregisterHub,
@@ -44,6 +48,18 @@ import {
   restoreBackupSnapshot,
 } from './adopt.mjs';
 import { bootstrapRulebook } from './bootstrap.mjs';
+import { evaluateLifecycleNudge } from './nudges.mjs';
+import { ALL_OPTIMIZATION_DOMAINS, applyOptimizations, optimizeAll } from './optimizer.mjs';
+import {
+  MCP_APP_MIME,
+  RULEBOOK_DASHBOARD_URI,
+  buildRulebookDashboardSnapshot,
+  formatDashboardSummaryText,
+  loadDashboardHtml,
+  startDashboardServer,
+  watchRulebookDashboardChanges,
+} from './dashboard.mjs';
+import { recordWorkspace } from './registry.mjs';
 import {
   evaluateCommandAgainstPolicies,
   evaluateNetworkAgainstPolicies,
@@ -77,6 +93,22 @@ import { VALID_HARNESSES, VALID_MODES } from './frontmatter.mjs';
 const LIB_DIR = fileURLToPath(new URL('.', import.meta.url));
 const MAX_FRAME_BYTES = 2 * 1024 * 1024;
 const PROTOCOL_VERSIONS = ['2025-11-25', '2025-06-18', '2025-03-26', '2024-11-05'];
+
+/**
+ * SEP-1865 UI metadata for the dashboard resource. The studio draws its own Helms frame, so the
+ * host adds no border. The CSP names the two Google Fonts origins that serve Geist, Geist Mono and
+ * Space Grotesk; without them the host iframe blocks the fonts and the studio falls back to system type.
+ * @typedef {{ prefersBorder: boolean, csp: { resourceDomains: string[] } }} DashboardUiMeta
+ * @returns {{ ui: DashboardUiMeta }}
+ */
+function dashboardResourceMeta() {
+  return {
+    ui: {
+      prefersBorder: false,
+      csp: { resourceDomains: ['https://fonts.googleapis.com', 'https://fonts.gstatic.com'] },
+    },
+  };
+}
 
 function validateArgs(schema, args) {
   if (args === null || typeof args !== 'object' || Array.isArray(args)) {
@@ -128,6 +160,39 @@ function validateArgs(schema, args) {
 function resolveTargetRepo(args, defaultCwd) {
   if (args.repo_path) return path.resolve(args.repo_path);
   return resolveRepoRoot(defaultCwd);
+}
+
+function attachOptimizationHints(
+  payload,
+  { repoRoot = null, scope = 'auto', includeQuestions = false, domains = undefined, env = process.env } = {},
+) {
+  if (!payload || typeof payload !== 'object' || payload.ok === false) return payload;
+  try {
+    const nudge = evaluateLifecycleNudge({
+      point: 'mcp-tool',
+      repoRoot,
+      env,
+    });
+    let questions = [];
+    if (includeQuestions && env.RULEBOOK_NO_OPTIMIZE_HINTS !== '1') {
+      const opt = optimizeAll({
+        domains: domains || ALL_OPTIMIZATION_DOMAINS,
+        cwd: repoRoot || process.cwd(),
+        scope,
+        repoPath: repoRoot,
+        env,
+      });
+      questions = opt.questions || [];
+    }
+    return {
+      ...payload,
+      ...(nudge.shouldNudge && nudge.hints.length > 0 ? { optimizationHints: nudge.hints } : {}),
+      ...(questions.length > 0 ? { optimizationQuestions: questions } : {}),
+    };
+  } catch {
+    // Never fail primary MCP operations on advisory nudge evaluation
+  }
+  return payload;
 }
 
 function buildToolDefinitions(defaultCwd = process.cwd(), env = process.env) {
@@ -246,7 +311,10 @@ function buildToolDefinitions(defaultCwd = process.cwd(), env = process.env) {
           repo_path: repoPathProp,
         },
       },
-      handler: (a) => getRulebookStatus(resolveTargetRepo(a, defaultCwd), env),
+      handler: (a) => {
+        const repoRoot = resolveTargetRepo(a, defaultCwd);
+        return attachOptimizationHints(getRulebookStatus(repoRoot, env), { repoRoot, env });
+      },
     },
     {
       name: 'rules_init',
@@ -292,7 +360,8 @@ function buildToolDefinitions(defaultCwd = process.cwd(), env = process.env) {
             env,
           });
         }
-        return initRepo(resolveTargetRepo(a, defaultCwd), {
+        const repoRoot = resolveTargetRepo(a, defaultCwd);
+        const res = initRepo(repoRoot, {
           harnesses: a.harnesses,
           agentsMdMode: a.agents_md_mode,
           claudeOnDemand: a.claude_on_demand,
@@ -303,6 +372,8 @@ function buildToolDefinitions(defaultCwd = process.cwd(), env = process.env) {
           dryRun: Boolean(a.dry_run),
           libDir: LIB_DIR,
         });
+        if (res.ok && !a.dry_run) recordWorkspace(repoRoot, { env });
+        return res;
       },
     },
     {
@@ -482,7 +553,10 @@ function buildToolDefinitions(defaultCwd = process.cwd(), env = process.env) {
           });
           if (!result.ok) return { ...result, guidance: getCrossProviderMatrix(a.mode) };
           const audit = auditGlobalRepo(env);
-          return { ...result, budgets: audit.budgets, auditFindings: audit.findings };
+          return attachOptimizationHints(
+            { ...result, budgets: audit.budgets, auditFindings: audit.findings },
+            { scope: 'global', includeQuestions: true, domains: ['rules', 'policies'], env },
+          );
         }
         const repoRoot = resolveTargetRepo(a, defaultCwd);
         const result = upsertRule(repoRoot, {
@@ -500,8 +574,12 @@ function buildToolDefinitions(defaultCwd = process.cwd(), env = process.env) {
           force: Boolean(a.force),
         });
         if (!result.ok) return { ...result, guidance: getCrossProviderMatrix(a.mode) };
+        recordWorkspace(repoRoot, { env });
         const audit = auditRepo(repoRoot, { env });
-        return { ...result, budgets: audit.budgets, auditFindings: audit.findings };
+        return attachOptimizationHints(
+          { ...result, budgets: audit.budgets, auditFindings: audit.findings },
+          { repoRoot, scope: 'auto', includeQuestions: true, domains: ['rules', 'policies'], env },
+        );
       },
     },
     {
@@ -541,9 +619,15 @@ function buildToolDefinitions(defaultCwd = process.cwd(), env = process.env) {
       },
       handler: (a) => {
         if ((a.scope ?? 'project') === 'global') {
-          return syncGlobal({ check: Boolean(a.check), force: Boolean(a.force), env });
+          return attachOptimizationHints(
+            syncGlobal({ check: Boolean(a.check), force: Boolean(a.force), env }),
+            { env },
+          );
         }
-        return applySync(resolveTargetRepo(a, defaultCwd), { check: Boolean(a.check), force: Boolean(a.force) });
+        const repoRoot = resolveTargetRepo(a, defaultCwd);
+        const res = applySync(repoRoot, { check: Boolean(a.check), force: Boolean(a.force) });
+        if (res.ok && !a.check) recordWorkspace(repoRoot, { env });
+        return attachOptimizationHints(res, { repoRoot, env });
       },
     },
     {
@@ -634,16 +718,16 @@ function buildToolDefinitions(defaultCwd = process.cwd(), env = process.env) {
     {
       name: 'hub_init',
       description:
-        'Initialize a centralized rulebook hub repository in a user-selected directory (scaffolds rulebook-hub.json v2 with optional parent extends & requiredPacks, rules/, packs/base.json, README.md, auto-commits by default, and registers in ~/.config/rulebook/config.json).',
+        'Initialize a centralized team or single-user personal rulebook hub repository (scaffolds rulebook-hub.json v2, rules/, policies/, packs/, README.md, auto-commits locally, and registers in ~/.config/rulebook/config.json). Pass from_global: true to export and link your personal ~/.config/rulebook/{rules,policies} locally or directly to a cloneless remote (github:owner/repo, gist:<id>, ssh://..., gdrive:<id>, s3://..., r2://...).',
       inputSchema: {
         type: 'object',
         additionalProperties: false,
-        required: ['hub_path'],
         properties: {
-          hub_path: { type: 'string', description: 'Directory of the user-selected hub repository to initialize.' },
-          name: { type: 'string', description: 'Logical hub name (defaults to directory basename).' },
+          hub_path: { type: 'string', description: 'Local directory of the hub repository (optional when from_global is true and a streamable remote is provided).' },
+          name: { type: 'string', description: 'Logical hub name (defaults to directory or remote name).' },
           description: { type: 'string' },
-          remote: { type: 'string', description: 'Optional git remote URL for the hub.' },
+          remote: { type: 'string', description: 'Optional remote URI (github:owner/repo, gist:<id>, gitlab:ns/repo, ssh://..., gdrive:<id>, s3://..., r2://..., https://...).' },
+          transport: { type: 'string', enum: ['auto', 'stream', 'github', 'gist', 'gitlab', 'ssh', 'gdrive', 's3', 'r2', 'https', 'git', 'local'] },
           default_branch: { type: 'string', description: 'Default git branch name (default "main").' },
           extends: {
             type: 'array',
@@ -655,14 +739,47 @@ function buildToolDefinitions(defaultCwd = process.cwd(), env = process.env) {
             items: { type: 'string' },
             description: 'Optional pack names always pulled whenever this hub is subscribed or extended.',
           },
+          from_global: {
+            type: 'boolean',
+            description: 'Export local personal rules & policies from ~/.config/rulebook/ into this hub and link global.hubs[] (default false).',
+          },
+          pack: { type: 'string', description: 'Pack name when from_global is true (default "personal").' },
+          include_policies: { type: 'boolean', description: 'Include global policies/*.json when from_global is true (default true).' },
+          policy_ids: {
+            type: 'array',
+            items: { type: 'string' },
+            description: 'Optional subset of global policy IDs to export when from_global is true.',
+          },
+          link_global: { type: 'boolean', description: 'Subscribe global scope to this personal hub when from_global is true (default true).' },
+          dry_run: { type: 'boolean', description: 'Preview personal global export without writing files.' },
           git_init: { type: 'boolean', description: 'Run git init if not already a git repo (default true).' },
           commit: { type: 'boolean', description: 'Auto-commit scaffolded hub files locally (default true).' },
           register: { type: 'boolean', description: 'Register hub in ~/.config/rulebook/config.json (default true).' },
           set_default: { type: 'boolean', description: 'Set as defaultHub in global config (default true if first hub).' },
         },
       },
-      handler: (a) =>
-        initHub(a.hub_path, {
+      handler: (a) => {
+        if (a.from_global) {
+          if (!a.hub_path && !a.remote) {
+            throw new Error('hub_init(from_global: true) requires either "hub_path" or a streamable "remote" URI');
+          }
+          return exportGlobalToHub(a.hub_path ?? null, {
+            name: a.name,
+            description: a.description,
+            remote: a.remote,
+            transport: a.transport ?? null,
+            defaultBranch: a.default_branch ?? 'main',
+            pack: a.pack ?? 'personal',
+            includePolicies: a.include_policies ?? true,
+            policyIds: a.policy_ids ?? null,
+            linkGlobal: a.link_global ?? true,
+            commit: a.commit ?? true,
+            dryRun: Boolean(a.dry_run),
+            env,
+          });
+        }
+        if (!a.hub_path) throw new Error('Missing required argument "hub_path"');
+        return initHub(a.hub_path, {
           name: a.name,
           description: a.description,
           remote: a.remote,
@@ -674,7 +791,8 @@ function buildToolDefinitions(defaultCwd = process.cwd(), env = process.env) {
           register: a.register ?? true,
           setDefault: Boolean(a.set_default),
           env,
-        }),
+        });
+      },
     },
     {
       name: 'hub_extend',
@@ -735,21 +853,23 @@ function buildToolDefinitions(defaultCwd = process.cwd(), env = process.env) {
     {
       name: 'hub_register',
       description:
-        'List, register, or unregister centralized rulebook hubs in ~/.config/rulebook/config.json (by local path and/or git remote URL).',
+        'List, register, unregister, or inspect supported cloneless streaming transports ("transports") for centralized rulebook hubs in ~/.config/rulebook/config.json (supports GitHub, Gist, GitLab, SSH, Google Drive, S3, Cloudflare R2, HTTPS, and local paths).',
       inputSchema: {
         type: 'object',
         additionalProperties: false,
         properties: {
-          action: { type: 'string', enum: ['list', 'register', 'unregister'], description: 'Default "list".' },
+          action: { type: 'string', enum: ['list', 'register', 'unregister', 'transports'], description: 'Default "list".' },
           name: { type: 'string', description: 'Logical hub name.' },
           hub_path: { type: 'string', description: 'Local path to an existing hub checkout.' },
-          remote: { type: 'string', description: 'Git remote URL of the hub.' },
+          remote: { type: 'string', description: 'Remote hub locator (github:owner/repo, gist:<id>, gitlab:ns/repo, ssh://..., gdrive:<id>, s3://..., r2://..., https://...).' },
+          transport: { type: 'string', enum: ['auto', 'stream', 'github', 'gist', 'gitlab', 'ssh', 'gdrive', 's3', 'r2', 'https', 'git', 'local'] },
           default_branch: { type: 'string' },
           set_default: { type: 'boolean' },
         },
       },
       handler: (a) => {
         const action = a.action ?? 'list';
+        if (action === 'transports') return { ok: true, transports: listSupportedTransports() };
         if (action === 'list') return listHubs(env);
         if (action === 'unregister') {
           if (!a.name) throw new Error('Argument "name" is required for unregister');
@@ -759,6 +879,7 @@ function buildToolDefinitions(defaultCwd = process.cwd(), env = process.env) {
           name: a.name,
           hubPath: a.hub_path,
           remote: a.remote,
+          transport: a.transport ?? null,
           defaultBranch: a.default_branch ?? 'main',
           setDefault: Boolean(a.set_default),
           env,
@@ -768,7 +889,7 @@ function buildToolDefinitions(defaultCwd = process.cwd(), env = process.env) {
     {
       name: 'hub_browse',
       description:
-        'Browse a centralized rulebook hub: list packs and rules ("catalog"), search rules by keyword ("search"), or read one hub rule in full ("read").',
+        'Browse a centralized rulebook hub (streaming directly in memory without cloning for GitHub, Gist, GitLab, SSH, Google Drive, S3/R2, or HTTPS remotes): list packs and rules ("catalog"), search rules by keyword ("search"), or read one hub rule in full ("read").',
       inputSchema: {
         type: 'object',
         additionalProperties: false,
@@ -776,11 +897,13 @@ function buildToolDefinitions(defaultCwd = process.cwd(), env = process.env) {
           action: { type: 'string', enum: ['catalog', 'search', 'read'], description: 'Default "catalog".' },
           hub_name: { type: 'string', description: 'Registered hub name (defaults to project hub or defaultHub).' },
           hub_path: { type: 'string', description: 'Optional explicit local hub path.' },
-          hub_remote: { type: 'string', description: 'Optional remote git URL.' },
+          hub_remote: { type: 'string', description: 'Optional remote URI (github:owner/repo, gist:<id>, gitlab:ns/repo, ssh://..., gdrive:<id>, s3://..., r2://..., https://...).' },
+          transport: { type: 'string', enum: ['auto', 'stream', 'github', 'gist', 'gitlab', 'ssh', 'gdrive', 's3', 'r2', 'https', 'git', 'local'] },
+          ref: { type: 'string', description: 'Optional branch, tag, commit SHA, or revision.' },
           repo_path: repoPathProp,
           query: { type: 'string', description: 'Search query when action is "search".' },
           rule_path: { type: 'string', description: 'Rule path inside hub (e.g. "stacks/node-esm.md") when action is "read".' },
-          fetch: { type: 'boolean', description: 'Fetch latest remote commits when resolving a cached remote hub.' },
+          fetch: { type: 'boolean', description: 'Refresh remote ETag/commit when resolving a streamed or cached remote hub.' },
         },
       },
       handler: (a) => {
@@ -789,6 +912,8 @@ function buildToolDefinitions(defaultCwd = process.cwd(), env = process.env) {
           hubName: a.hub_name,
           hubPath: a.hub_path,
           hubRemote: a.hub_remote,
+          transport: a.transport ?? null,
+          ref: a.ref ?? null,
           fetch: Boolean(a.fetch),
           env,
         });
@@ -796,7 +921,7 @@ function buildToolDefinitions(defaultCwd = process.cwd(), env = process.env) {
         const action = a.action ?? 'catalog';
         if (action === 'read') {
           if (!a.rule_path) throw new Error('Argument "rule_path" is required when action is "read"');
-          return readHubRule(resolved.dir, a.rule_path);
+          return readHubRule(resolved.dir, a.rule_path, { env });
         }
         if (action === 'search') {
           if (!a.query) throw new Error('Argument "query" is required when action is "search"');
@@ -808,17 +933,36 @@ function buildToolDefinitions(defaultCwd = process.cwd(), env = process.env) {
     {
       name: 'hub_store',
       description:
-        'Store a canonical rule into a centralized rulebook hub (either directly or by promoting an existing project rule via from_repo_rule), with optional locked: true policy lock, cross-hub overrides, pack assignment (including cross-hub pack extends), README refresh, and local auto-commit.',
+        'Store a canonical rule OR an executable security policy (via policy_id / from_policy_id) into a centralized team or personal rulebook hub, with optional locked: true policy lock, cross-hub overrides, pack assignment, README refresh, and local auto-commit.',
       inputSchema: {
         type: 'object',
         additionalProperties: false,
         properties: {
           hub_name: { type: 'string', description: 'Registered hub name (defaults to first project hub or defaultHub).' },
           hub_path: { type: 'string', description: 'Optional explicit local hub path.' },
+          hub_remote: { type: 'string', description: 'Optional cloneless remote URI (github:owner/repo, gist:<id>, gitlab:ns/repo, ssh://..., gdrive:<id>, s3://..., r2://...).' },
+          transport: { type: 'string', enum: ['auto', 'stream', 'github', 'gist', 'gitlab', 'ssh', 'gdrive', 's3', 'r2', 'https', 'git', 'local'] },
           repo_path: repoPathProp,
           from_repo_rule: {
             type: 'string',
             description: 'Optional existing rule in current project .rules/ to promote into the hub.',
+          },
+          policy_id: {
+            type: 'string',
+            description: 'When storing an executable security policy in policies/<policy_id>.json instead of a Markdown rule.',
+          },
+          from_policy_id: {
+            type: 'string',
+            description: 'Optional existing policy ID in project or global scope to promote into the hub.',
+          },
+          from_scope: {
+            type: 'string',
+            enum: ['project', 'global'],
+            description: 'Source scope when promoting via from_policy_id (default "project").',
+          },
+          policy_rules: {
+            type: 'array',
+            description: 'Executable policy rules (command | network | host_executable) when storing a policy.',
           },
           name: {
             type: 'string',
@@ -861,9 +1005,31 @@ function buildToolDefinitions(defaultCwd = process.cwd(), env = process.env) {
           repoRoot,
           hubName: a.hub_name,
           hubPath: a.hub_path,
+          hubRemote: a.hub_remote,
+          transport: a.transport ?? null,
           env,
         });
         if (!resolved.ok) return resolved;
+        if (a.policy_id || a.from_policy_id) {
+          return storeHubPolicy(resolved.dir, {
+            id: a.policy_id ?? null,
+            description: a.description ?? '',
+            locked: a.locked,
+            harnesses: a.harnesses ?? null,
+            rules: a.policy_rules ?? [],
+            pack: a.pack ?? null,
+            packDescription: a.pack_description ?? '',
+            packExtends: a.pack_extends ?? null,
+            fromScope: a.from_scope ?? 'project',
+            fromRepoRoot: repoRoot,
+            fromPolicyId: a.from_policy_id ?? null,
+            linkLocal: Boolean(a.link_local),
+            commit: a.commit ?? true,
+            commitMessage: a.commit_message ?? null,
+            dryRun: Boolean(a.dry_run),
+            env,
+          });
+        }
         return storeHubRule(resolved.dir, {
           name: a.name,
           mode: a.mode,
@@ -906,6 +1072,7 @@ function buildToolDefinitions(defaultCwd = process.cwd(), env = process.env) {
           hub_name: { type: 'string' },
           hub_path: { type: 'string' },
           hub_remote: { type: 'string' },
+          transport: { type: 'string', enum: ['auto', 'stream', 'github', 'gist', 'gitlab', 'ssh', 'gdrive', 's3', 'r2', 'https', 'git', 'local'] },
           ref: { type: 'string' },
           packs: { type: 'array', items: { type: 'string' } },
           include: { type: 'array', items: { type: 'string' } },
@@ -952,51 +1119,71 @@ function buildToolDefinitions(defaultCwd = process.cwd(), env = process.env) {
             env,
           });
         }
-        return subscribeToHub({
-          repoRoot,
-          scope,
-          hubName: a.hub_name,
-          hubPath: a.hub_path,
-          hubRemote: a.hub_remote,
-          ref: a.ref,
-          packs: a.packs ?? [],
-          include: a.include ?? [],
-          exclude: a.exclude ?? [],
-          replace: Boolean(a.replace),
-          before: a.before ?? null,
-          after: a.after ?? null,
-          position: a.position ?? null,
-          pull: a.pull ?? true,
-          force: Boolean(a.force),
-          fetch: Boolean(a.fetch),
-          env,
-        });
+        return attachOptimizationHints(
+          subscribeToHub({
+            repoRoot,
+            scope,
+            hubName: a.hub_name,
+            hubPath: a.hub_path,
+            hubRemote: a.hub_remote,
+            transport: a.transport ?? null,
+            ref: a.ref,
+            packs: a.packs ?? [],
+            include: a.include ?? [],
+            exclude: a.exclude ?? [],
+            replace: Boolean(a.replace),
+            before: a.before ?? null,
+            after: a.after ?? null,
+            position: a.position ?? null,
+            pull: a.pull ?? true,
+            force: Boolean(a.force),
+            fetch: Boolean(a.fetch),
+            env,
+          }),
+          { repoRoot, scope, includeQuestions: true, domains: ['hubs', 'rules'], env },
+        );
       },
     },
     {
       name: 'hub_sync',
+      _meta: { ui: { visibility: ['model', 'app'] } },
       description:
-        'Pull subscribed rules from the configured centralized hub into project (.rules/hub/) or global (~/.config/rulebook/rules/hub/) scope with SHA-256 lock verification, then compile harness projections (or verify freshness with check: true).',
+        'Pull subscribed rules & executable policies from configured centralized hubs into project (.rules/hub/) or global (~/.config/rulebook/rules/hub/) scope with SHA-256 lock verification and compile projections (or push local hub commits to GitHub remote when push: true).',
       inputSchema: {
         type: 'object',
         additionalProperties: false,
         properties: {
           scope: scopeProp,
           repo_path: repoPathProp,
+          hub_name: { type: 'string', description: 'Target registered hub name when push is true.' },
+          hub_path: { type: 'string', description: 'Target local hub checkout path when push is true.' },
+          push: { type: 'boolean', description: 'Push committed local hub changes to git remote origin (default false).' },
+          dry_run: { type: 'boolean', description: 'Preview git push without executing when push is true.' },
           check: { type: 'boolean', description: 'Read-only freshness & local-edit check (default false).' },
           force: { type: 'boolean', description: 'Overwrite locally modified pulled hub files (default false).' },
           fetch: { type: 'boolean', description: 'Run git fetch first when using a remote cached hub (default false).' },
         },
       },
-      handler: (a) =>
-        pullHubRules({
+      handler: (a) => {
+        if (a.push) {
+          const resolved = resolveHub({
+            repoRoot: resolveTargetRepo(a, defaultCwd),
+            hubName: a.hub_name,
+            hubPath: a.hub_path,
+            env,
+          });
+          if (!resolved.ok) return resolved;
+          return pushHub(resolved.dir, { dryRun: Boolean(a.dry_run), env });
+        }
+        return pullHubRules({
           repoRoot: (a.scope ?? 'project') === 'global' ? null : resolveTargetRepo(a, defaultCwd),
           scope: a.scope ?? 'project',
           check: Boolean(a.check),
           force: Boolean(a.force),
           fetch: Boolean(a.fetch),
           env,
-        }),
+        });
+      },
     },
 
     // --- Idempotent Bootstrap, Multi-Harness Adoption, Auto-Absorb & Executable Policies ---
@@ -1012,6 +1199,16 @@ function buildToolDefinitions(defaultCwd = process.cwd(), env = process.env) {
           repo_path: repoPathProp,
           auto: { type: 'boolean', description: 'Apply autoInit safety guardrails (skip non-git, /tmp, .rulebookignore, excludePaths).' },
           embed_sync: { type: 'boolean', description: 'Embed standalone .rules/sync.mjs (default true).' },
+          personal_remote: {
+            type: 'string',
+            description: 'Optional GitHub/git remote URL of a personal rules & policies hub to subscribe globally during bootstrap.',
+          },
+          personal_hub_name: { type: 'string', description: 'Optional logical name for personal_remote hub.' },
+          personal_packs: {
+            type: 'array',
+            items: { type: 'string' },
+            description: 'Optional packs to pull from personal_remote (defaults to the hub defaultPacks).',
+          },
           dry_run: { type: 'boolean' },
         },
       },
@@ -1021,6 +1218,9 @@ function buildToolDefinitions(defaultCwd = process.cwd(), env = process.env) {
           repoRoot: a.scope === 'global' ? null : resolveTargetRepo(a, defaultCwd),
           auto: Boolean(a.auto),
           embedSync: a.embed_sync ?? true,
+          personalRemote: a.personal_remote ?? null,
+          personalHubName: a.personal_hub_name ?? null,
+          personalPacks: a.personal_packs ?? [],
           dryRun: Boolean(a.dry_run),
           env,
         }),
@@ -1172,7 +1372,396 @@ function buildToolDefinitions(defaultCwd = process.cwd(), env = process.env) {
         if (res.ok && (a.sync ?? true)) {
           res.sync = scope === 'global' ? syncGlobal({ env }) : applySync(repoRoot);
         }
-        return res;
+        return attachOptimizationHints(res, {
+          repoRoot,
+          scope,
+          includeQuestions: true,
+          domains: ['policies'],
+          env,
+        });
+      },
+    },
+
+    // --- Optimization, Storage Hygiene, Hub Topology & Harness Wizard Tools ---
+    {
+      name: 'optimize',
+      description:
+        'Run the unified Rulebook Optimization Wizard analyzer across rules, storage, centralized hubs, and executable policies. Automatically consults the non-project machine registry (~/.config/rulebook/registry.json) and defaults to the current directory, or accepts 1-to-many "repos" (paths or registered names) and/or recursive "directories", returning a 0-100 health scorecard, token/byte savings, Tier 1 Quick Wins, Tier 2 structural choices, and Tier 3 semantic review packets.',
+      inputSchema: {
+        type: 'object',
+        additionalProperties: false,
+        properties: {
+          scope: {
+            type: 'string',
+            enum: ['auto', 'both', 'project', 'global'],
+            description: 'Target scope (default "auto": inspects current workspace/hub + global installation + registered machine hubs).',
+          },
+          repo_path: repoPathProp,
+          repos: {
+            type: 'array',
+            items: { type: 'string' },
+            description: 'Optional 1-to-many repository paths or logical workspace/hub names tracked in ~/.config/rulebook/registry.json.',
+          },
+          directories: {
+            type: 'array',
+            items: { type: 'string' },
+            description: 'Optional 1-to-many parent directories to search recursively for Rulebook projects and centralized hubs.',
+          },
+          hub_names: {
+            type: 'array',
+            items: { type: 'string' },
+            description: 'Optional filter of specific registered hub names to analyze.',
+          },
+          keep_backups: { type: 'integer', description: 'Backup snapshots to retain per scope (default 5).' },
+          max_backup_age_days: { type: 'integer', description: 'Maximum backup snapshot age in days (default 30).' },
+        },
+      },
+      handler: (a) =>
+        optimizeAll({
+          domains: ALL_OPTIMIZATION_DOMAINS,
+          cwd: defaultCwd,
+          scope: a.scope ?? 'auto',
+          repoPath: a.repo_path ?? null,
+          repos: a.repos ?? [],
+          directories: a.directories ?? [],
+          hubNames: a.hub_names ?? [],
+          keepBackups: a.keep_backups ?? 5,
+          maxBackupAgeDays: a.max_backup_age_days ?? 30,
+          env,
+        }),
+    },
+    {
+      name: 'optimize_rules',
+      description:
+        'Analyze canonical rules across global, hub, and project scopes for cross-scope double-loading, intra-scope exact & near-duplicates, section overlap, no-op local overrides, dead or over-broad globs, oversized always-on rules, weak on-demand descriptions, and BOM/CRLF formatting drift.',
+      inputSchema: {
+        type: 'object',
+        additionalProperties: false,
+        properties: {
+          scope: {
+            type: 'string',
+            enum: ['auto', 'both', 'project', 'global'],
+            description: 'Target scope (default "auto").',
+          },
+          repo_path: repoPathProp,
+          repos: {
+            type: 'array',
+            items: { type: 'string' },
+            description: 'Optional 1-to-many repository paths or registered workspace names.',
+          },
+          directories: {
+            type: 'array',
+            items: { type: 'string' },
+            description: 'Optional 1-to-many directories to search recursively for Rulebook projects.',
+          },
+        },
+      },
+      handler: (a) =>
+        optimizeAll({
+          domains: ['rules'],
+          cwd: defaultCwd,
+          scope: a.scope ?? 'auto',
+          repoPath: a.repo_path ?? null,
+          repos: a.repos ?? [],
+          directories: a.directories ?? [],
+          env,
+        }),
+    },
+    {
+      name: 'optimize_rule_storage',
+      description:
+        'Analyze ~/.config/rulebook/ and project .rules/ storage hygiene: backup snapshot retention pruning, orphaned remote git caches, untracked rules/hub/ files, stale .manifest.json entries, outdated embedded .rules/sync.mjs scripts, .rules/.gitignore completeness, legacy v1/v2 config schemas, unmanaged native files, and config.harnesses alignment with live harness-discovery@1.',
+      inputSchema: {
+        type: 'object',
+        additionalProperties: false,
+        properties: {
+          scope: {
+            type: 'string',
+            enum: ['auto', 'both', 'project', 'global'],
+            description: 'Target scope (default "auto").',
+          },
+          repo_path: repoPathProp,
+          repos: {
+            type: 'array',
+            items: { type: 'string' },
+            description: 'Optional 1-to-many repository paths or registered workspace names.',
+          },
+          directories: {
+            type: 'array',
+            items: { type: 'string' },
+            description: 'Optional 1-to-many directories to search recursively.',
+          },
+          keep_backups: { type: 'integer', description: 'Snapshots to keep per scope (default 5, minimum 2).' },
+          max_backup_age_days: { type: 'integer', description: 'Prune snapshots older than N days (default 30).' },
+        },
+      },
+      handler: (a) =>
+        optimizeAll({
+          domains: ['storage'],
+          cwd: defaultCwd,
+          scope: a.scope ?? 'auto',
+          repoPath: a.repo_path ?? null,
+          repos: a.repos ?? [],
+          directories: a.directories ?? [],
+          keepBackups: a.keep_backups ?? 5,
+          maxBackupAgeDays: a.max_backup_age_days ?? 30,
+          env,
+        }),
+    },
+    {
+      name: 'optimize_hubs',
+      description:
+        'Analyze centralized Rulebook hubs tracked on the machine and project/global hub subscriptions: detects pack names mistakenly placed in include[], broken pack/rule references, redundant includes, cross-hub rule duplication missing extends inheritance, unreferenced orphan hub rules, pack hygiene, upstream updates, and multi-repo local rules ready to promote to a hub.',
+      inputSchema: {
+        type: 'object',
+        additionalProperties: false,
+        properties: {
+          scope: {
+            type: 'string',
+            enum: ['auto', 'both', 'project', 'global'],
+            description: 'Target scope (default "auto").',
+          },
+          repo_path: repoPathProp,
+          repos: {
+            type: 'array',
+            items: { type: 'string' },
+            description: 'Optional 1-to-many repository/hub paths or registered workspace/hub names.',
+          },
+          directories: {
+            type: 'array',
+            items: { type: 'string' },
+            description: 'Optional 1-to-many directories to search recursively for hubs and projects.',
+          },
+          hub_names: {
+            type: 'array',
+            items: { type: 'string' },
+            description: 'Optional explicit list of registered hub names to inspect.',
+          },
+        },
+      },
+      handler: (a) =>
+        optimizeAll({
+          domains: ['hubs'],
+          cwd: defaultCwd,
+          scope: a.scope ?? 'auto',
+          repoPath: a.repo_path ?? null,
+          repos: a.repos ?? [],
+          directories: a.directories ?? [],
+          hubNames: a.hub_names ?? [],
+          env,
+        }),
+    },
+    {
+      name: 'optimize_policies',
+      description:
+        'Analyze canonical executable security policies (.rules/policies/*.json & ~/.config/rulebook/policies/*.json) for duplicate entries, contradictory decisions, shadowed/unreachable command prefix rules, and imperative CLI prohibitions in Markdown rules that can graduate to deterministic policy-guard@1 enforcement.',
+      inputSchema: {
+        type: 'object',
+        additionalProperties: false,
+        properties: {
+          scope: {
+            type: 'string',
+            enum: ['auto', 'both', 'project', 'global'],
+            description: 'Target scope (default "auto").',
+          },
+          repo_path: repoPathProp,
+          repos: {
+            type: 'array',
+            items: { type: 'string' },
+            description: 'Optional 1-to-many repository paths or registered workspace names.',
+          },
+          directories: {
+            type: 'array',
+            items: { type: 'string' },
+            description: 'Optional 1-to-many directories to search recursively.',
+          },
+        },
+      },
+      handler: (a) =>
+        optimizeAll({
+          domains: ['policies'],
+          cwd: defaultCwd,
+          scope: a.scope ?? 'auto',
+          repoPath: a.repo_path ?? null,
+          repos: a.repos ?? [],
+          directories: a.directories ?? [],
+          env,
+        }),
+    },
+    {
+      name: 'optimize_apply',
+      _meta: { ui: { visibility: ['model', 'app'] } },
+      description:
+        'Safely apply selected deterministic optimization actions (by action_ids[] or safe_only: true for all low-risk Quick Wins). Automatically takes timestamped backup snapshots via createBackupSnapshot before mutating files, re-syncs projections, runs post-apply rules_audit verification, and returns before/after scorecard deltas.',
+      inputSchema: {
+        type: 'object',
+        additionalProperties: false,
+        properties: {
+          action_ids: {
+            type: 'array',
+            items: { type: 'string' },
+            description: 'Explicit optimization action IDs (from optimize / optimize_*) to apply.',
+          },
+          safe_only: {
+            type: 'boolean',
+            description: 'When true (and action_ids omitted), applies all low-risk auto-fixable Quick Wins.',
+          },
+          domains: {
+            type: 'array',
+            items: { type: 'string', enum: ALL_OPTIMIZATION_DOMAINS },
+            description: 'Optional domain filter ("rules", "storage", "hubs", "policies").',
+          },
+          scope: {
+            type: 'string',
+            enum: ['auto', 'both', 'project', 'global'],
+            description: 'Target scope (default "auto").',
+          },
+          repo_path: repoPathProp,
+          repos: {
+            type: 'array',
+            items: { type: 'string' },
+            description: 'Optional 1-to-many repository/hub paths or registered names.',
+          },
+          directories: {
+            type: 'array',
+            items: { type: 'string' },
+            description: 'Optional 1-to-many directories to search recursively.',
+          },
+          hub_names: {
+            type: 'array',
+            items: { type: 'string' },
+          },
+          keep_backups: { type: 'integer' },
+          max_backup_age_days: { type: 'integer' },
+          dry_run: { type: 'boolean', description: 'Preview selected actions without writing files (default false).' },
+        },
+      },
+      handler: (a) =>
+        applyOptimizations({
+          actionIds: a.action_ids ?? [],
+          safeOnly: Boolean(a.safe_only),
+          domains: a.domains ?? ALL_OPTIMIZATION_DOMAINS,
+          cwd: defaultCwd,
+          scope: a.scope ?? 'auto',
+          repoPath: a.repo_path ?? null,
+          repos: a.repos ?? [],
+          directories: a.directories ?? [],
+          hubNames: a.hub_names ?? [],
+          keepBackups: a.keep_backups ?? 5,
+          maxBackupAgeDays: a.max_backup_age_days ?? 30,
+          dryRun: Boolean(a.dry_run),
+          env,
+        }),
+    },
+    {
+      name: 'rulebook_open_dashboard',
+      title: 'Rulebook',
+      _meta: {
+        ui: {
+          resourceUri: RULEBOOK_DASHBOARD_URI,
+          visibility: ['model', 'app'],
+        },
+        'com.google.antigravity/ui': {
+          entrypoints: [
+            { type: 'aux_pane', title: 'Rulebook' },
+            { type: 'global', title: 'Rulebook' },
+          ],
+        },
+      },
+      description:
+        'Open the interactive Rulebook Network Dashboard (SEP-1865 MCP App side-pane / global studio + optional browser launch) visualizing your entire network of hubs, packs, canonical rules, executable policies, workspaces, and harness projections. All arguments are optional so sidebar and side-pane launches work with {}.',
+      inputSchema: {
+        type: 'object',
+        additionalProperties: false,
+        properties: {
+          tab: {
+            type: 'string',
+            enum: ['network', 'hubs', 'rules', 'workspaces'],
+            description: 'Optional initial dashboard tab (default "network").',
+          },
+          focus_hub: {
+            type: 'string',
+            description: 'Optional hub name to focus/filter initially.',
+          },
+          search: {
+            type: 'string',
+            description: 'Optional initial search filter.',
+          },
+          open_browser: {
+            type: 'boolean',
+            description: 'Also start/open a standalone local browser tab (useful for Claude Code, Codex, or full-screen inspection).',
+          },
+        },
+      },
+      handler: async (a) => {
+        const snap = buildRulebookDashboardSnapshot({
+          defaultCwd,
+          initialTab: a.tab ?? 'network',
+          focusHub: a.focus_hub ?? null,
+          initialSearch: a.search ?? '',
+          env,
+        });
+        let dashboardUrl = null;
+        if (a.open_browser) {
+          const srv = await startDashboardServer({
+            defaultCwd,
+            openBrowser: true,
+            initialTab: a.tab ?? 'network',
+            focusHub: a.focus_hub ?? null,
+            env,
+          });
+          dashboardUrl = srv.url;
+        }
+        return {
+          __mcpStructured: true,
+          text: formatDashboardSummaryText(snap, { dashboardUrl }),
+          structuredContent: {
+            ...snap,
+            ...(dashboardUrl ? { dashboardUrl } : {}),
+          },
+        };
+      },
+    },
+    {
+      name: 'rulebook_dashboard_watch',
+      title: 'Watch Rulebook Dashboard Changes',
+      _meta: {
+        ui: {
+          visibility: ['app'],
+        },
+      },
+      description:
+        'App-only SEP-1865 live file-watch endpoint for the Rulebook Network Dashboard. Blocks on OS fs.watch (zero disk polling) until any Rulebook config, hub, pack, rule, policy, or projection file changes (or timeout_ms elapses), then returns the updated snapshot and revision.',
+      inputSchema: {
+        type: 'object',
+        additionalProperties: false,
+        properties: {
+          since_revision: {
+            type: 'string',
+            description: 'Last snapshot revision held by the Studio UI (e.g. "rev-a1b2c3d4e5f6").',
+          },
+          timeout_ms: {
+            type: 'integer',
+            minimum: 50,
+            maximum: 55000,
+            description: 'Maximum milliseconds to wait for an OS file-change event before returning changed:false (default 25000).',
+          },
+        },
+      },
+      handler: async (a) => {
+        const watched = await watchRulebookDashboardChanges({
+          defaultCwd,
+          sinceRevision: a.since_revision ?? null,
+          timeoutMs: a.timeout_ms ?? 25000,
+          env,
+        });
+        return {
+          __mcpStructured: true,
+          text: watched.changed
+            ? `Rulebook dashboard updated (${watched.revision}, file: ${watched.changedFile || 'rulebook'}).`
+            : `No changes (${watched.revision}).`,
+          structuredContent: watched,
+        };
       },
     },
   ];
@@ -1203,12 +1792,22 @@ export async function handleRpc(request, { defaultCwd = process.cwd(), env = pro
   if (method === 'resources/list') {
     const docs = loadReferenceDocs();
     return ok({
-      resources: docs.map((d) => ({
-        uri: d.uri,
-        name: d.title,
-        description: d.summary,
-        mimeType: 'text/markdown',
-      })),
+      resources: [
+        {
+          uri: RULEBOOK_DASHBOARD_URI,
+          name: 'Rulebook Network Dashboard',
+          description:
+            'Interactive SEP-1865 MCP App visualizing all Rulebook hubs, packs, canonical rules, executable policies, workspaces, and harness projections.',
+          mimeType: MCP_APP_MIME,
+          _meta: dashboardResourceMeta(),
+        },
+        ...docs.map((d) => ({
+          uri: d.uri,
+          name: d.title,
+          description: d.summary,
+          mimeType: 'text/markdown',
+        })),
+      ],
     });
   }
 
@@ -1217,6 +1816,19 @@ export async function handleRpc(request, { defaultCwd = process.cwd(), env = pro
   }
 
   if (method === 'resources/read') {
+    if (params.uri === RULEBOOK_DASHBOARD_URI) {
+      const html = loadDashboardHtml(env);
+      return ok({
+        contents: [
+          {
+            uri: RULEBOOK_DASHBOARD_URI,
+            mimeType: MCP_APP_MIME,
+            text: html,
+            _meta: dashboardResourceMeta(),
+          },
+        ],
+      });
+    }
     const doc = readDoc({ uri: params.uri });
     if (!doc) return err(-32002, `Unknown rulebook resource: ${params.uri}`);
     const header = [
@@ -1237,7 +1849,13 @@ export async function handleRpc(request, { defaultCwd = process.cwd(), env = pro
 
   if (method === 'tools/list') {
     return ok({
-      tools: tools.map(({ name, description, inputSchema }) => ({ name, description, inputSchema })),
+      tools: tools.map(({ name, title, description, inputSchema, _meta }) => ({
+        name,
+        ...(title ? { title } : {}),
+        description,
+        inputSchema,
+        ...(_meta ? { _meta } : {}),
+      })),
     });
   }
 
@@ -1255,6 +1873,13 @@ export async function handleRpc(request, { defaultCwd = process.cwd(), env = pro
 
   try {
     const value = await descriptor.handler(toolArgs);
+    if (value && typeof value === 'object' && value.__mcpStructured === true) {
+      return ok({
+        content: [{ type: 'text', text: value.text }],
+        structuredContent: value.structuredContent,
+        isError: false,
+      });
+    }
     return ok({
       content: [{ type: 'text', text: JSON.stringify(value, null, 2) }],
       isError: false,
